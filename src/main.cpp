@@ -1,14 +1,17 @@
 // HDRScopes — real-time scopes for the live Windows HDR signal.
 //
-// Single-window UI: the scope(s) fill the client area; a gear button opens the
-// controls popup; layout presets (1/2/4-up) live top-right; FPS and zoom sit in
-// the bottom corners. Capture -> per-panel scope (compute+render) -> overlay.
+// Single-window UI: the scope(s) fill the client area. Floating on top: a scope
+// picker per panel (top-left), a toolbar (zoom, 1/2/4-up layout, Settings;
+// top-right), the pixel/peak readout (top-center) and FPS (bottom-right). The
+// settings sidebar docks on the right. Capture -> per-panel scope
+// (compute+render) -> overlay.
 
 #include "util/Common.h"
 #include "util/Settings.h"
 #include "util/SdrWhite.h"
 #include "util/Format.h"
 #include "util/UiReset.h"
+#include "util/UiKit.h"
 #include "util/UiFonts.h"
 #include "util/UpdateCheck.h"
 #include "app/D3DContext.h"
@@ -45,21 +48,20 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 static const ScopeType kScopeOrder[4] = { ScopeType::Waveform, ScopeType::Histogram, ScopeType::Vectorscope, ScopeType::CIE };
 static const char*     kScopeNames[4] = { "Waveform", "Histogram", "Vectorscope", "CIE Chromaticity" };
 
-// Width that fits the combo's current selection (preview text + arrow), so the
-// floating pickers only cover as much of the scope as they need. The open
-// popup still auto-sizes to the longest entry.
-static float ScopeComboWidth(ScopeType st) {
-    const char* name = kScopeNames[0];
-    for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) name = kScopeNames[i];
-    return ImGui::CalcTextSize(name).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight();
+static int ScopeIndex(ScopeType st) {
+    for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) return i;
+    return 0;
 }
 
-static bool ScopeCombo(const char* id, ScopeType& st, bool fitWidth = false) {
-    int cur = 0;
-    for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) cur = i;
-    if (fitWidth) ImGui::SetNextItemWidth(ScopeComboWidth(st));
-    if (ImGui::Combo(id, &cur, kScopeNames, 4)) { st = kScopeOrder[cur]; return true; }
-    return false;
+// Height of the floating chips (scope pickers, zoom) in 1x px.
+static const float kChipH = 26.0f;
+
+// Width of a panel's floating chip: the scope's name with a chevron (the
+// picker) plus a small settings segment, so it only covers as much of the
+// scope as it needs. The open menu still auto-sizes to the longest entry.
+static const float kChipSetW = 28.0f;  // settings segment, 1x px
+static float ScopeChipWidth(ScopeType st) {
+    return ImGui::CalcTextSize(kScopeNames[ScopeIndex(st)]).x + (37.0f + kChipSetW) * UiScale();
 }
 
 namespace {
@@ -83,7 +85,8 @@ DWORD         g_pickedWindowPid = 0;     // owner at pick time; detects HWND rec
 ULONGLONG     g_pickArmUntil = 0;
 float         g_uiScaleOverride = -1.0f;  // HDRSCOPES_UISCALE env (testing)
 float         g_pendingUiScale = -1.0f;   // from WM_DPICHANGED; applied between frames
-bool          g_controlsRescale = false;  // snap the controls popup to the new scale
+int           g_settingsTab = 0;          // settings sidebar: Source / Scopes / View / App
+int           g_settingsPanel = 0;        // Scopes tab: which panel is being set up
 float         g_ctrlAlpha = 1.0f;         // floating-controls fade (1 = fully visible)
 }
 
@@ -95,6 +98,22 @@ static bool PickedWindowAlive() {
     DWORD pid = 0;
     GetWindowThreadProcessId(g_pickedWindow, &pid);
     return pid == g_pickedWindowPid;
+}
+
+// Resolve the timer even if the user closed the sidebar or changed tabs.
+static void FinishWindowPick(ULONGLONG now) {
+    if (!g_pickArmUntil) return;
+    if (g_set.regionMode == 1 && now < g_pickArmUntil) return;
+    if (g_set.regionMode == 1) {
+        POINT pt;
+        if (GetCursorPos(&pt)) {
+            if (HWND w = WindowFromPoint(pt)) {
+                g_pickedWindow = GetAncestor(w, GA_ROOT);
+                GetWindowThreadProcessId(g_pickedWindow, &g_pickedWindowPid);
+            }
+        }
+    }
+    g_pickArmUntil = 0;
 }
 
 // Title of the window picked for Window-mode scoping, truncated for display.
@@ -155,14 +174,13 @@ static void ApplyUiScale(float s) {
     // Fresh style then scale: ScaleAllSizes compounds, so never rescale in place.
     ImGuiStyle st;
     ImGui::StyleColorsDark(&st);
+    ui::ApplyTheme(st);
     // Tooltips only appear once the mouse has been parked on a control for a
     // moment, so they never flash by during ordinary use.
     st.HoverFlagsForTooltipMouse = ImGuiHoveredFlags_Stationary | ImGuiHoveredFlags_DelayNormal;
-    st.HoverDelayNormal = 0.55f;
     st.HoverStationaryDelay = 0.25f;
     st.ScaleAllSizes(s);
     ImGui::GetStyle() = st;
-    g_controlsRescale = true;  // ImGuiCond_FirstUseEver won't re-size it, so we do
 }
 
 static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -192,303 +210,472 @@ static POINT DefaultCapturePoint() {
     return POINT{ 0, 0 };
 }
 
-// ---- controls popup ----------------------------------------------------------
-static void DrawControlsWindow(float btnX, float btnY) {
-    if (!g_showControls) return;
+// Floating chip for panel i: the scope's name opens a menu of the scope types,
+// and the segment after it opens the settings sidebar on this panel's scope.
+// selected: this is the panel the sidebar is currently editing.
+static void ScopePickerChip(int i, ImVec2 pos, bool selected) {
     const float u = UiScale();
-    const float w = 380.0f * u;
-    // After a DPI change, snap the popup to the newly scaled size once
-    // (FirstUseEver would leave it at the old-scale dimensions forever). Clamp
-    // the height so a high scale in a small window can't push it off-screen.
-    const float maxH = ImGui::GetMainViewport()->WorkSize.y - (btnY - ImGui::GetMainViewport()->WorkPos.y) - 12 * u;
-    ImGui::SetNextWindowSize(ImVec2(w, std::min(760 * u, maxH)),
-                             g_controlsRescale ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
-    g_controlsRescale = false;
-    // Appear just under the Controls button (right-aligned to it) each time it opens.
-    ImGui::SetNextWindowPos(ImVec2(btnX + 60.0f * u - w, btnY), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Controls", &g_showControls)) { ImGui::End(); return; }
+    ScopeType& st = g_set.panelScope[i];
+    const int cur = ScopeIndex(st);
+    const ImVec2 size(ScopeChipWidth(st), kChipH * u), q(pos.x + size.x, pos.y + size.y);
+    const float setW = kChipSetW * u, splitX = floorf(q.x - setW);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushID(2000 + i);
+    ImGui::SetCursorScreenPos(pos);
+    const bool pressed = ui::HitButton("##scope", ImVec2(splitX - pos.x, size.y));
+    const bool pickLit = ImGui::IsItemHovered() || ImGui::IsPopupOpen("##scopemenu");
+    ImGui::SetCursorScreenPos(ImVec2(splitX, pos.y));
+    const bool openSettings = ui::HitButton("##scopesettings", ImVec2(q.x - splitX, size.y));
+    const bool setLit = ImGui::IsItemHovered();
+    UiTip("This scope's settings.");
 
-    // Warm amber for the category headers/expanders — distinct from the blue
-    // input widgets so section titles read clearly instead of blending in.
-    ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0.46f, 0.30f, 0.09f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.56f, 0.38f, 0.13f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(0.63f, 0.44f, 0.17f, 1.0f));
+    const float r = 7.0f * u;
+    dl->AddRectFilled(pos, q, ui::U(ui::col::Panel), r);
+    if (pickLit) dl->AddRectFilled(pos, ImVec2(splitX, q.y), ui::U(ui::col::ControlHov), r, ImDrawFlags_RoundCornersLeft);
+    // The panel being edited carries the accent on its settings segment.
+    if (selected) dl->AddRectFilled(ImVec2(splitX, pos.y), q, ui::U(ui::col::Accent), r, ImDrawFlags_RoundCornersRight);
+    else if (setLit) dl->AddRectFilled(ImVec2(splitX, pos.y), q, ui::U(ui::col::ControlHov), r, ImDrawFlags_RoundCornersRight);
+    dl->AddRect(pos, q, ui::U(selected ? 0xb4b4b4 : (pickLit || setLit) ? ui::col::BorderHi : ui::col::Border), r);
+    if (!selected) dl->AddLine(ImVec2(splitX, pos.y + 5.0f * u), ImVec2(splitX, q.y - 5.0f * u), ui::U(ui::col::Border));
+    dl->AddText(ImVec2(pos.x + 11.0f * u, floorf(pos.y + (size.y - ImGui::GetFontSize()) * 0.5f)), ui::U(ui::col::Text), kScopeNames[cur]);
+    ui::DrawIcon(dl, ui::Icon::Chevron, ImVec2(splitX - 13.0f * u, pos.y + size.y * 0.5f), 8.0f * u, ui::U(pickLit ? ui::col::Text : ui::col::TextFaint));
+    ui::DrawIcon(dl, ui::Icon::Sliders, ImVec2(splitX + setW * 0.5f, pos.y + size.y * 0.5f), 11.0f * u,
+                 ui::U(selected ? ui::col::OnAccent : setLit ? ui::col::Text : ui::col::TextDim));
 
-    if (ImGui::CollapsingHeader("Capture", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto outs = CaptureSource::EnumerateOutputs();
-        int cur = g_capture.OutputIndex();
-        char preview[128] = "—";
-        for (auto& o : outs) if (o.index == cur)
-            snprintf(preview, sizeof(preview), "%d: %dx%d %s", o.index, o.rect.right - o.rect.left, o.rect.bottom - o.rect.top, o.hdr ? "HDR" : "SDR");
-        ImGui::SetNextItemWidth(220 * u);
-        if (ImGui::BeginCombo("Monitor", preview)) {
-            for (auto& o : outs) {
-                char b[128]; snprintf(b, sizeof(b), "%d: %dx%d %s", o.index, o.rect.right - o.rect.left, o.rect.bottom - o.rect.top, o.hdr ? "HDR" : "SDR");
-                if (ImGui::Selectable(b, o.index == cur)) { g_capture.RetargetToIndex(o.index); g_set.outputIndex = o.index; }
-            }
-            ImGui::EndCombo();
+    if (openSettings) {
+        // A second click on the panel already being edited closes the sidebar.
+        if (selected) g_showControls = false;
+        else { g_showControls = true; g_settingsTab = 1; g_settingsPanel = i; }
+    }
+    if (pressed) ImGui::OpenPopup("##scopemenu");
+    // Under the chip, or above it when the window is too short for that.
+    const float menuH = 4.0f * (ImGui::GetTextLineHeight() + 11.0f * u) + 10.0f * u;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    float menuW = 0.0f;
+    for (const char* name : kScopeNames) menuW = std::max(menuW, ImGui::CalcTextSize(name).x + 54.0f * u);
+    ImVec2 mp(std::clamp(pos.x, vp->WorkPos.x, std::max(vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - menuW)), q.y + 4.0f * u);
+    if (mp.y + menuH > vp->WorkPos.y + vp->WorkSize.y) mp.y = std::max(vp->WorkPos.y, pos.y - 4.0f * u - menuH);
+    if (ui::BeginMenu("##scopemenu", mp)) {
+        for (int k = 0; k < 4; ++k)
+            if (ui::ComboItem(kScopeNames[k], k == cur)) st = kScopeOrder[k];
+        ui::EndMenu();
+    }
+    ImGui::PopID();
+}
+
+// ---- settings sidebar --------------------------------------------------------
+// One panel on the window's right edge: Source / Scopes / View / App tabs over
+// a shared label-left, control-right grid (util/UiKit). Docked beside the
+// scopes when the window has room for both, otherwise laid over their right
+// edge (see the main loop).
+static const float kSidebarW = 348.0f;  // 1x px
+
+static void SettingsSourceTab() {
+    const float u = UiScale();
+    ui::Section("Capture");
+    auto outs = CaptureSource::EnumerateOutputs();
+    int cur = g_capture.OutputIndex();
+    // Named by Windows' own display number (the digits of the DISPLAYn device
+    // name), so it matches Settings > Display; the output index is the fallback.
+    auto outLabel = [](const CaptureSource::OutputInfo& o, char* b, size_t n) {
+        int num = o.index;
+        const size_t d = o.name.find_last_not_of(L"0123456789");
+        if (d != std::wstring::npos && d + 1 < o.name.size()) num = _wtoi(o.name.c_str() + d + 1);
+        snprintf(b, n, "%d  \xC2\xB7  %d \xC3\x97 %d  \xC2\xB7  %s", num, o.rect.right - o.rect.left, o.rect.bottom - o.rect.top, o.hdr ? "HDR" : "SDR");
+    };
+    char preview[128] = "None";
+    for (auto& o : outs) if (o.index == cur) outLabel(o, preview, sizeof(preview));
+    ui::BeginRow("Display");
+    if (ui::BeginCombo("##monitor", preview)) {
+        for (auto& o : outs) {
+            char b[128]; outLabel(o, b, sizeof(b));
+            if (ui::ComboItem(b, o.index == cur)) { g_capture.RetargetToIndex(o.index); g_set.outputIndex = o.index; }
         }
-        ImGui::Text("Captured: %ux%u %s", g_capture.Width(), g_capture.Height(), g_capture.IsHDR() ? "HDR scRGB" : "SDR");
-        ImGui::Text("SDR white: %.0f nits", g_sdrWhiteNits);
+        ui::EndCombo();
+    }
+    ui::EndRow();
+    UiTip("The monitor whose signal is scoped, by its Windows display number.");
+    char info[160];
+    snprintf(info, sizeof(info), "Captured: %u \xC3\x97 %u %s  \xC2\xB7  SDR white: %.0f nits",
+             g_capture.Width(), g_capture.Height(), g_capture.IsHDR() ? "HDR scRGB" : "SDR", g_sdrWhiteNits);
+    ui::Hint(info);
 
-        ImGui::RadioButton("Full", &g_set.regionMode, 0); ImGui::SameLine();
-        ImGui::RadioButton("Window", &g_set.regionMode, 1);
-        UiTip("Scope a single window: arm the picker below, then hover the target window."); ImGui::SameLine();
-        ImGui::RadioButton("Rect", &g_set.regionMode, 2);
-        UiTip("Scope a fixed screen rectangle: drag one with the button below, or type desktop coordinates.");
-        if (ImGui::Button("Select region on screen (drag)")) {
-            RECT outRect = g_capture.DesktopRect();
-            if (outRect.right <= outRect.left) outRect = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
-            ShowWindow(g_hwnd, SW_HIDE);
-            // The picker freezes the live capture, so wait for DWM to compose
-            // the desktop without our window: the first fresh frame after the
-            // hide can still predate it, the second cannot. Capped so a static
-            // desktop (no second update) doesn't stall.
-            const UINT64 serial0 = g_capture.FrameSerial();
-            const ULONGLONG t0 = GetTickCount64();
-            while (GetTickCount64() - t0 < 200 && g_capture.FrameSerial() < serial0 + 2) {
-                g_capture.AcquireFrame(8);
-                Sleep(4);
-            }
-            regionpicker::Source src;
-            src.device = g_d3d.Device();
-            src.appWindow = g_hwnd;
-            // Only a live capture's frame belongs to this output: after a
-            // failed retarget the previous output's texture is still held.
-            if (g_capture.HasFrame() && g_capture.IsLive()) src.srv = g_capture.SRV();
-            // The picker covers the captured monitor, so that monitor's SDR
-            // white sets its UI brightness (honouring the follow preference).
-            src.uiBrightness = (g_capture.IsHDR() && g_set.uiFollowSdrWhite) ? g_sdrWhiteNits / 80.0f : 1.0f;
-            RECT picked;
-            bool got = regionpicker::PickScreenRegion(src, outRect, picked);
-            ShowWindow(g_hwnd, SW_SHOW); SetForegroundWindow(g_hwnd);
-            if (got) {
-                g_set.dragRect[0] = picked.left; g_set.dragRect[1] = picked.top;
-                g_set.dragRect[2] = picked.right - picked.left; g_set.dragRect[3] = picked.bottom - picked.top;
-                g_set.regionMode = 2;
-            }
+    static const char* kRegion[] = { "Full", "Window", "Rect" };
+    static const char* kRegionTips[] = {
+        "Scope the whole monitor.",
+        "Scope a single window: arm the picker below, then hover the target window.",
+        "Scope a fixed screen rectangle: drag one with the button below, or type desktop coordinates." };
+    ui::SegmentedRow("Region", &g_set.regionMode, kRegion, 3, kRegionTips);
+
+    if (ui::Button("Select region on screen\xE2\x80\xA6", ImVec2(-FLT_MIN, 0.0f))) {
+        g_pickArmUntil = 0;  // the modal rectangle picker takes over the cursor
+        RECT outRect = g_capture.DesktopRect();
+        if (outRect.right <= outRect.left) outRect = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        ShowWindow(g_hwnd, SW_HIDE);
+        // The picker freezes the live capture, so wait for DWM to compose
+        // the desktop without our window: the first fresh frame after the
+        // hide can still predate it, the second cannot. Capped so a static
+        // desktop (no second update) doesn't stall.
+        const UINT64 serial0 = g_capture.FrameSerial();
+        const ULONGLONG t0 = GetTickCount64();
+        while (GetTickCount64() - t0 < 200 && g_capture.FrameSerial() < serial0 + 2) {
+            g_capture.AcquireFrame(8);
+            Sleep(4);
         }
-        if (g_set.regionMode == 1) {
-            if (ImGui::Button("Pick window under cursor (2s)")) g_pickArmUntil = GetTickCount64() + 2000;
-            if (g_pickArmUntil) {
-                long long left = (long long)g_pickArmUntil - (long long)GetTickCount64();
-                if (left > 0) ImGui::Text("Hover target window... %lld ms", left);
-                else { POINT pt; GetCursorPos(&pt); HWND w = WindowFromPoint(pt); if (w) { g_pickedWindow = GetAncestor(w, GA_ROOT); GetWindowThreadProcessId(g_pickedWindow, &g_pickedWindowPid); } g_pickArmUntil = 0; }
-            }
-            // Confirm what the pick grabbed. Without a live target the region
-            // resolver falls back to the full monitor, so say that too.
-            std::wstring wt = PickedWindowTitle();
-            if (!wt.empty() && PickedWindowCropActive()) {
-                char u8[256];
-                WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), -1, u8, sizeof(u8), nullptr, nullptr);
-                ImGui::TextWrapped("Scoping: %s", u8);
-            } else {
-                const char* fallback = "No window picked - scoping the full monitor";
-                if (g_pickedWindow && !PickedWindowAlive())
-                    fallback = "Picked window closed - scoping the full monitor";
-                else if (g_set.debugShowTestPattern && g_set.useTestPattern)
-                    fallback = "Test pattern active - scoping the full source";
-                else if (g_pickedWindow)
-                    fallback = "Picked window is off the captured monitor - scoping the full monitor";
-                ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextDisabled("%s", fallback);
-                ImGui::PopTextWrapPos();
-            }
-        } else if (g_set.regionMode == 2) {
-            ImGui::SetNextItemWidth(220 * u);
-            ImGui::InputInt4("L,T,W,H", g_set.dragRect);
-            UiTip("The captured rectangle in desktop coordinates: left, top, width, height.");
+        regionpicker::Source src;
+        src.device = g_d3d.Device();
+        src.appWindow = g_hwnd;
+        // Only a live capture's frame belongs to this output: after a
+        // failed retarget the previous output's texture is still held.
+        if (g_capture.HasFrame() && g_capture.IsLive()) src.srv = g_capture.SRV();
+        // The picker covers the captured monitor, so that monitor's SDR
+        // white sets its UI brightness (honouring the follow preference).
+        src.uiBrightness = (g_capture.IsHDR() && g_set.uiFollowSdrWhite) ? g_sdrWhiteNits / 80.0f : 1.0f;
+        RECT picked;
+        bool got = regionpicker::PickScreenRegion(src, outRect, picked);
+        ShowWindow(g_hwnd, SW_SHOW); SetForegroundWindow(g_hwnd);
+        if (got) {
+            g_set.dragRect[0] = picked.left; g_set.dragRect[1] = picked.top;
+            g_set.dragRect[2] = picked.right - picked.left; g_set.dragRect[3] = picked.bottom - picked.top;
+            g_set.regionMode = 2;
         }
     }
+    UiTip("Drag a rectangle on the captured monitor to scope just that area (switches Region to Rect).");
+    if (g_set.regionMode == 1) {
+        if (ui::Button("Pick window under cursor (2 s)", ImVec2(-FLT_MIN, 0.0f))) g_pickArmUntil = GetTickCount64() + 2000;
+        UiTip("Click, then move the mouse over the window to scope; it is picked after two seconds.");
+        if (g_pickArmUntil) {
+            const auto left = (long long)g_pickArmUntil - (long long)GetTickCount64();
+            ImGui::Text("Hover the target window\xE2\x80\xA6 %.1f s", std::max(0LL, left) / 1000.0);
+        }
+        // Confirm what the pick grabbed. Without a live target the region
+        // resolver falls back to the full monitor, so say that too.
+        std::wstring wt = PickedWindowTitle();
+        if (!wt.empty() && PickedWindowCropActive()) {
+            char u8[256];
+            WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), -1, u8, sizeof(u8), nullptr, nullptr);
+            ImGui::TextWrapped("Scoping: %s", u8);
+        } else {
+            const char* fallback = "No window picked - scoping the full monitor";
+            if (g_pickedWindow && !PickedWindowAlive())
+                fallback = "Picked window closed - scoping the full monitor";
+            else if (g_set.debugShowTestPattern && g_set.useTestPattern)
+                fallback = "Test pattern active - scoping the full source";
+            else if (g_pickedWindow)
+                fallback = "Picked window is off the captured monitor - scoping the full monitor";
+            ui::Hint(fallback);
+        }
+    } else if (g_set.regionMode == 2) {
+        ui::Hint("Left, top, width, height (desktop pixels)");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt4("##rect", g_set.dragRect);
+        UiTip("The captured rectangle in desktop coordinates: left, top, width, height.");
+    }
 
-    if (ImGui::CollapsingHeader("Quality & display", ImGuiTreeNodeFlags_DefaultOpen)) {
-        // Continuous quality: 1 = per pixel (default), higher = downsample the
-        // source sampling by that factor (for weaker GPUs).
-        char qfmt[48];
-        if (g_set.perPixelQuality()) snprintf(qfmt, sizeof(qfmt), "per pixel");
-        else snprintf(qfmt, sizeof(qfmt), "1/%.2f resolution", g_set.qualityDownsample);
-        ImGui::SetNextItemWidth(160 * u);
-        if (ImGui::SliderFloat("Quality", &g_set.qualityDownsample, 1.0f, 8.0f, qfmt, ImGuiSliderFlags_Logarithmic))
-            g_set.qualityDownsample = std::clamp(g_set.qualityDownsample, 1.0f, 8.0f);
-        UiReset(g_set.qualityDownsample, UiDefaults().qualityDownsample);
-        UiTip("How densely the source is sampled. Per pixel reads every captured pixel; "
-              "lower quality samples a coarser grid - much cheaper on weak GPUs, at the "
-              "cost of missing isolated single-pixel values.");
-        if (!g_set.perPixelQuality() && g_lastCropW > 0) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%dx%d", std::max(1, (int)std::lround(g_lastCropW / g_set.qualityDownsample)),
-                                         std::max(1, (int)std::lround(g_lastCropH / g_set.qualityDownsample)));
+    ui::Section("Sampling");
+    // Continuous quality: 1 = per pixel (default), higher = downsample the
+    // source sampling by that factor (for weaker GPUs).
+    char qdisp[32];
+    if (g_set.perPixelQuality()) snprintf(qdisp, sizeof(qdisp), "Per pixel");
+    else snprintf(qdisp, sizeof(qdisp), "1/%.2f", g_set.qualityDownsample);
+    if (ui::SliderRow("Quality", &g_set.qualityDownsample, 1.0f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic, qdisp))
+        g_set.qualityDownsample = std::clamp(g_set.qualityDownsample, 1.0f, 8.0f);
+    UiResetRow(g_set.qualityDownsample, UiDefaults().qualityDownsample);
+    UiTip("How densely the source is sampled. Per pixel reads every captured pixel; "
+          "lower quality samples a coarser grid - much cheaper on weak GPUs, at the "
+          "cost of missing isolated single-pixel values.");
+    if (!g_set.perPixelQuality()) { // sampling is 1:1 at per-pixel, filter is a no-op
+        ui::BeginSub();
+        if (g_lastCropW > 0) {
+            char res[64];
+            snprintf(res, sizeof(res), "Sampling %d \xC3\x97 %d",
+                     std::max(1, (int)std::lround(g_lastCropW / g_set.qualityDownsample)),
+                     std::max(1, (int)std::lround(g_lastCropH / g_set.qualityDownsample)));
+            ui::Hint(res);
         }
-        if (!g_set.perPixelQuality()) { // sampling is 1:1 at per-pixel, filter is a no-op
-            ImGui::Checkbox("Bilinear source downsample", &g_set.bilinearDownsample);
-            UiReset(g_set.bilinearDownsample, UiDefaults().bilinearDownsample);
-            UiTip("Average neighboring pixels when sampling below per-pixel quality, "
-                  "instead of picking one. Suppresses sampling noise, but blends values "
-                  "so outliers read slightly softer.");
-        }
-        const char* ss[] = { "Off", "2x", "4x" };
-        int ssi = g_set.renderSupersample <= 1 ? 0 : (g_set.renderSupersample >= 4 ? 2 : 1);
-        ImGui::SetNextItemWidth(160 * u);
-        if (ImGui::Combo("Anti-alias (supersample)", &ssi, ss, 3)) g_set.renderSupersample = ssi == 0 ? 1 : (ssi == 1 ? 2 : 4);
-        UiReset(g_set.renderSupersample, UiDefaults().renderSupersample);
-        UiTip("Render the scope graphics at 2x/4x resolution and downscale - smoother "
-              "traces and graticule lines for a bit more GPU work.");
-        ImGui::SetNextItemWidth(160 * u);
-        ImGui::SliderFloat("Source blur", &g_set.sourceBlur, 0.0f, 8.0f, "%.1f px");
-        UiReset(g_set.sourceBlur, UiDefaults().sourceBlur);
-        UiTip("Gaussian-blur the capture before it reaches the scopes, so dither and "
-              "single-pixel noise stop registering and the traces show the underlying "
-              "levels. Radius in source pixels.");
-        if (g_set.sourceBlur > 0.05f) {
-            ImGui::Checkbox("Blur affects waveform extents", &g_set.blurExtents);
-            UiReset(g_set.blurExtents, UiDefaults().blurExtents);
-            UiTip("Feed the blurred image to the waveform extents trace too. Off = "
-                  "extents keep reading the sharp source, so true single-pixel peaks "
-                  "stay visible while the main trace is smoothed.");
-        }
-        ImGui::Checkbox("Show FPS", &g_set.showFps);
-        UiReset(g_set.showFps, UiDefaults().showFps);
-        ImGui::SetNextItemWidth(160 * u);
-        ImGui::SliderInt("FPS limit (0=vsync)", &g_set.fpsLimit, 0, 240);
-        UiReset(g_set.fpsLimit, UiDefaults().fpsLimit);
-        UiTip("Cap how often the scopes update, to spend less GPU. 0 = sync to the "
-              "monitor's refresh rate.");
-        ImGui::Checkbox("UI follows Windows SDR white", &g_set.uiFollowSdrWhite);
-        UiReset(g_set.uiFollowSdrWhite, UiDefaults().uiFollowSdrWhite);
-        UiTip("Draw the interface at the brightness set by the Windows SDR-white "
-              "slider, matching other desktop apps. The scope traces are unaffected - "
-              "they always keep their true HDR brightness.");
-        ImGui::Checkbox("Hover probe markers", &g_set.showHoverProbe);
-        UiReset(g_set.showHoverProbe, UiDefaults().showHoverProbe);
-        UiTip("Mark where the pixel under your mouse lands on each scope: a white "
-              "circle for luminance and R/G/B circles for the channels. Works while "
-              "hovering anywhere on the captured screen area.");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70 * u);
-        ImGui::SliderFloat("Size", &g_set.hoverCircleRadius, 3.0f, 24.0f, "%.0f");
-        UiReset(g_set.hoverCircleRadius, UiDefaults().hoverCircleRadius);
-        ImGui::Checkbox("Hover/peak readout (top)", &g_set.showHoverReadout);
-        UiReset(g_set.showHoverReadout, UiDefaults().showHoverReadout);
-        UiTip("The numbers top-center: the hovered pixel's luminance and R/G/B in "
-              "nits, or the frame's peak values when nothing is hovered.");
-        ImGui::SameLine(); ImGui::Checkbox("8-bit SDR", &g_set.showSdr8bit);
-        UiReset(g_set.showSdr8bit, UiDefaults().showSdr8bit);
+        ui::ToggleRow("Bilinear downsample", &g_set.bilinearDownsample);
+        UiResetRow(g_set.bilinearDownsample, UiDefaults().bilinearDownsample);
+        UiTip("Average neighboring pixels when sampling below per-pixel quality, "
+              "instead of picking one. Suppresses sampling noise, but blends values "
+              "so outliers read slightly softer.");
+        ui::EndSub();
+    }
+    ui::SliderRow("Source blur", &g_set.sourceBlur, 0.0f, 8.0f, "%.1f px");
+    UiResetRow(g_set.sourceBlur, UiDefaults().sourceBlur);
+    UiTip("Gaussian-blur the capture before it reaches the scopes, so dither and "
+          "single-pixel noise stop registering and the traces show the underlying "
+          "levels. Radius in source pixels.");
+    if (g_set.sourceBlur > 0.05f) {
+        ui::BeginSub();
+        ui::ToggleRow("Blur waveform extents", &g_set.blurExtents);
+        UiResetRow(g_set.blurExtents, UiDefaults().blurExtents);
+        UiTip("Feed the blurred image to the waveform extents trace too. Off = "
+              "extents keep reading the sharp source, so true single-pixel peaks "
+              "stay visible while the main trace is smoothed.");
+        ui::EndSub();
+    }
+
+    ui::Section("Test source");
+    ui::ToggleRow("Test pattern source", &g_set.debugShowTestPattern);
+    UiTip("Expose a built-in synthetic test source (color sweeps and level steps) "
+          "as a capture input - for checking the scopes themselves.");
+    if (g_set.debugShowTestPattern) {
+        ui::BeginSub();
+        ui::ToggleRow("Use test pattern", &g_set.useTestPattern);
+        ui::EndSub();
+    } else g_set.useTestPattern = false;
+}
+
+static void SettingsScopesTab(int count) {
+    g_settingsPanel = std::clamp(g_settingsPanel, 0, count - 1);
+    if (count > 1) {
+        // A miniature of the layout picks the panel; its place is spelled out beside it.
+        ui::BeginRow("Panel");
+        ui::PanelMap("##panelmap", &g_settingsPanel, count, g_set.layoutStacked);
+        ImGui::SameLine(0.0f, 12.0f * UiScale());
+        ImGui::BeginGroup();
+        ImGui::Text("Panel %d of %d", g_settingsPanel + 1, count);
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::C(ui::col::TextFaint));
+        static const char* kWhere2[2][2] = { { "left", "right" }, { "top", "bottom" } };
+        static const char* kWhere4[4] = { "top left", "top right", "bottom left", "bottom right" };
+        const int sel = g_settingsPanel;
+        // The stacked quad runs column by column: 1 over 2 on the left, 3 over 4 on the right.
+        ImGui::TextUnformatted(count == 2 ? kWhere2[g_set.layoutStacked ? 1 : 0][sel]
+                                          : kWhere4[g_set.layoutStacked ? ((sel % 2) * 2 + sel / 2) : sel]);
+        ImGui::PopStyleColor();
+        ImGui::EndGroup();
+        ui::EndRow();
+        UiTip("Which panel's scope to set up below. The chosen panel is outlined in the scope area.");
+    }
+    const int i = g_settingsPanel;
+    ImGui::PushID(1000 + i);
+    int idx = ScopeIndex(g_set.panelScope[i]);
+    if (ui::ComboRow("Scope", &idx, kScopeNames, 4)) g_set.panelScope[i] = kScopeOrder[idx];
+    if (g_panels[i].Scope()) g_panels[i].Scope()->DrawControls(g_set);
+    ImGui::PopID();
+}
+
+static void SettingsViewTab() {
+    const float u = UiScale();
+    ui::Section("Layout");
+    static const char* kLayouts[] = { "1", "2", "4" };
+    int li = g_set.layout == LayoutMode::Single ? 0 : (g_set.layout == LayoutMode::SideBySide ? 1 : 2);
+    if (ui::SegmentedRow("Panels", &li, kLayouts, 3))
+        g_set.layout = li == 0 ? LayoutMode::Single : (li == 1 ? LayoutMode::SideBySide : LayoutMode::Quad);
+    UiTip("How many scopes to show (the toolbar buttons do the same).");
+    ui::ToggleRow("Stack vertically", &g_set.layoutStacked);
+    UiResetRow(g_set.layoutStacked, UiDefaults().layoutStacked);
+    UiTip("Arrange multi-panel layouts top-to-bottom instead of left-to-right - "
+          "for a portrait monitor or a tall, narrow window. 2 panels stack; the "
+          "4-panel grid keeps panel 2 under panel 1. Right-clicking the 2- and "
+          "4-panel buttons in the toolbar flips this too.");
+
+    ui::Section("Graticule");
+    // (no right-click reset on the swatch: ColorEdit owns that gesture)
+    ui::BeginRow("Color");
+    ui::AlignRowRight(ImGui::GetFrameHeight());
+    ImGui::ColorEdit3("##gratcolor", &g_set.graticuleColor.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+    ui::EndRow();
+    UiTip("The graticule is the measurement scale drawn over the scopes - axis "
+          "lines, ticks and labels.");
+    ui::PercentRow("Opacity", &g_set.graticuleOpacity);
+    UiResetRow(g_set.graticuleOpacity, UiDefaults().graticuleOpacity);
+
+    ui::Section("Readout");
+    ui::ToggleRow("Pixel / peak readout", &g_set.showHoverReadout);
+    UiResetRow(g_set.showHoverReadout, UiDefaults().showHoverReadout);
+    UiTip("The numbers top-center: the hovered pixel's luminance and R/G/B in "
+          "nits, or the frame's peak values when nothing is hovered.");
+    if (g_set.showHoverReadout) {
+        ui::BeginSub();
+        ui::ToggleRow("8-bit SDR values", &g_set.showSdr8bit);
+        UiResetRow(g_set.showSdr8bit, UiDefaults().showSdr8bit);
         UiTip("Also show the readout values as 8-bit SDR code levels (0-255) relative "
               "to the current SDR white; anything brighter reads 255+.");
-        if (g_set.showHoverReadout) {
-            ImGui::Checkbox("Readout background", &g_set.readoutBg);
-            UiReset(g_set.readoutBg, UiDefaults().readoutBg);
-            UiTip("Draw a translucent dark box behind the top readout so it stays "
-                  "legible over bright scope content.");
-            ImGui::SameLine(); ImGui::Checkbox("Average luminance", &g_set.showAvgLuminance);
-            UiReset(g_set.showAvgLuminance, UiDefaults().showAvgLuminance);
-            UiTip("Also show the average luminance of the scoped region: the mean "
-                  "Rec.709 luminance of every pixel, in nits - the frame's overall "
-                  "light level (SKIV calls this Avg Luminance).");
+        ui::ToggleRow("Average luminance", &g_set.showAvgLuminance);
+        UiResetRow(g_set.showAvgLuminance, UiDefaults().showAvgLuminance);
+        UiTip("Also show the average luminance of the scoped region: the mean "
+              "Rec.709 luminance of every pixel, in nits - the frame's overall "
+              "light level (SKIV calls this Avg Luminance).");
+        ui::ToggleRow("Background", &g_set.readoutBg);
+        UiResetRow(g_set.readoutBg, UiDefaults().readoutBg);
+        UiTip("Draw a translucent dark plate behind the top readout so it stays "
+              "legible over bright scope content.");
+        ui::EndSub();
+    }
+
+    ui::Section("Cursor");
+    ui::ToggleRow("Hover probe markers", &g_set.showHoverProbe);
+    UiResetRow(g_set.showHoverProbe, UiDefaults().showHoverProbe);
+    UiTip("Mark where the pixel under your mouse lands on each scope: a white "
+          "circle for luminance and R/G/B circles for the channels. Works while "
+          "hovering anywhere on the captured screen area.");
+    if (g_set.showHoverProbe) {
+        ui::BeginSub();
+        ui::SliderRow("Marker size", &g_set.hoverCircleRadius, 3.0f, 24.0f, "%.0f px");
+        UiResetRow(g_set.hoverCircleRadius, UiDefaults().hoverCircleRadius);
+        UiTip("Radius of the probe circles. Small panels draw them a little smaller.");
+        ui::EndSub();
+    }
+    ui::ToggleRow("Nit value at cursor", &g_set.showCursorNits);
+    UiResetRow(g_set.showCursorNits, UiDefaults().showCursorNits);
+    UiTip("Attach a small nit label to the mouse cursor while hovering the "
+          "waveform or histogram, reading the axis value at that position.");
+
+    ui::Section("Floating controls");
+    ui::PercentRow("Opacity when idle", &g_set.controlsFadeOpacity);
+    UiResetRow(g_set.controlsFadeOpacity, UiDefaults().controlsFadeOpacity);
+    UiTip("How visible the floating controls (scope chips, toolbar, reference-line "
+          "tags) stay while the mouse is outside the HDRScopes window, so they "
+          "don't block the scopes when you're just watching. 100% = never fade.");
+}
+
+static void SettingsAppTab() {
+    ui::Section("Performance");
+    static const char* kAA[] = { "Off", "2\xC3\x97", "4\xC3\x97" };
+    int ssi = g_set.renderSupersample <= 1 ? 0 : (g_set.renderSupersample >= 4 ? 2 : 1);
+    if (ui::SegmentedRow("Anti-aliasing", &ssi, kAA, 3)) g_set.renderSupersample = ssi == 0 ? 1 : (ssi == 1 ? 2 : 4);
+    UiResetRow(g_set.renderSupersample, UiDefaults().renderSupersample);
+    UiTip("Render the scope graphics at 2x/4x resolution and downscale - smoother "
+          "traces and graticule lines for a bit more GPU work.");
+    char fdisp[24];
+    if (g_set.fpsLimit < 0) snprintf(fdisp, sizeof(fdisp), "Uncapped");
+    else if (g_set.fpsLimit == 0) snprintf(fdisp, sizeof(fdisp), "VSync");
+    else snprintf(fdisp, sizeof(fdisp), "%d fps", g_set.fpsLimit);
+    ui::SliderIntRow("FPS limit", &g_set.fpsLimit, 0, 240, "%d", fdisp);
+    UiResetRow(g_set.fpsLimit, UiDefaults().fpsLimit);
+    UiTip("Cap how often the scopes update, to spend less GPU. 0 = sync to the "
+          "monitor's refresh rate.");
+    ui::ToggleRow("Show FPS", &g_set.showFps);
+    UiResetRow(g_set.showFps, UiDefaults().showFps);
+
+    ui::Section("Interface");
+    ui::ToggleRow("Show tooltips", &g_set.showTooltips);
+    UiResetRow(g_set.showTooltips, UiDefaults().showTooltips);
+    ui::ToggleRow("UI follows Windows SDR white", &g_set.uiFollowSdrWhite);
+    UiResetRow(g_set.uiFollowSdrWhite, UiDefaults().uiFollowSdrWhite);
+    UiTip("Draw the interface at the brightness set by the Windows SDR-white "
+          "slider, matching other desktop apps. The scope traces are unaffected - "
+          "they always keep their true HDR brightness.");
+
+    ui::Section("Updates");
+    // Turning the check on mid-session runs it right away (it normally
+    // fires once at startup; StartAsync ignores repeat calls).
+    bool updateSettingChanged = ui::ToggleRow("Check for updates at startup", &g_set.checkForUpdates);
+    updateSettingChanged |= UiResetRow(g_set.checkForUpdates, UiDefaults().checkForUpdates);
+    if (updateSettingChanged && g_set.checkForUpdates)
+        updatecheck::StartAsync();
+    UiTip("Once per launch, ask github.com for the newest HDRScopes release "
+          "and show a notice if it's newer than this build. Only the version "
+          "number is fetched; nothing is installed automatically.");
+
+    ui::Section("Reset");
+    if (ui::DangerButton("Reset all settings to default", ImVec2(-FLT_MIN, 0.0f))) {
+        // Keep the window placement; reset everything else to defaults.
+        Settings def;
+        def.wndL = g_set.wndL; def.wndT = g_set.wndT; def.wndR = g_set.wndR; def.wndB = g_set.wndB;
+        def.wndShow = g_set.wndShow; def.outputIndex = g_set.outputIndex;
+        g_set = def;
+        if (g_set.checkForUpdates) updatecheck::StartAsync();
+    }
+    UiTip("Put every setting back to its default (the window position and the chosen monitor are kept).");
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * UiScale()));
+    ui::Hint("HDRScopes " HDRSCOPES_VERSION);
+}
+
+static void DrawSettingsPanel(ImVec2 pos, ImVec2 size, int panelCount) {
+    if (!g_showControls) return;
+    const float u = UiScale();
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool visible = ImGui::Begin("##settings", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+    if (!visible) { ImGui::End(); return; }
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float padX = 18.0f * u;
+    const ImU32 line = ui::U(ui::col::Line);
+    dl->AddLine(pos, ImVec2(pos.x, pos.y + size.y), line);
+
+    // Header: title + close.
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + padX, pos.y + 14.0f * u));
+    ImGui::PushFont(ui::Font(UiFont::Bold));
+    ImGui::TextUnformatted("Settings");
+    ImGui::PopFont();
+    const float closeSz = 26.0f * u;
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + size.x - padX - closeSz + 6.0f * u, pos.y + 10.0f * u));
+    if (ui::ToolButton("##close", ui::Icon::Close, true, nullptr, false, ImVec2(closeSz, closeSz), ui::col::TextFaint))
+        g_showControls = false;
+    UiTip("Close settings.");
+
+    static const char* kTabs[] = { "Source", "Scopes", "View", "App" };
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + padX, pos.y + 46.0f * u));
+    ui::Tabs("##tabs", &g_settingsTab, kTabs, 4);
+    const float tabsBottom = ImGui::GetItemRectMax().y;
+    dl->AddLine(ImVec2(pos.x, tabsBottom), ImVec2(pos.x + size.x, tabsBottom), line);
+
+    // Scrolling content; each tab keeps its own scroll position.
+    const float footerH = 34.0f * u;
+    ImGui::SetCursorScreenPos(ImVec2(pos.x + 1.0f, tabsBottom + 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, 14.0f * u));
+    char childId[24]; snprintf(childId, sizeof(childId), "##tab%d", g_settingsTab);
+    const bool contentVisible = ImGui::BeginChild(childId,
+        ImVec2(size.x - 1.0f, std::max(1.0f, pos.y + size.y - footerH - tabsBottom - 1.0f)),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    if (contentVisible) {
+        UiTipDockX() = pos.x;
+        switch (g_settingsTab) {
+        case 0:  SettingsSourceTab(); break;
+        case 1:  SettingsScopesTab(panelCount); break;
+        case 2:  SettingsViewTab(); break;
+        default: SettingsAppTab(); break;
         }
-        ImGui::Checkbox("Nit value at cursor", &g_set.showCursorNits);
-        UiReset(g_set.showCursorNits, UiDefaults().showCursorNits);
-        UiTip("Attach a small nit label to the mouse cursor while hovering the "
-              "waveform or histogram, reading the axis value at that position.");
+        UiTipDockX() = -1.0f;
     }
+    ImGui::EndChild();
 
-    if (ImGui::CollapsingHeader("Graticule", ImGuiTreeNodeFlags_DefaultOpen)) {
-        // (no right-click reset on the swatch: ColorEdit owns that gesture)
-        ImGui::ColorEdit3("Color", &g_set.graticuleColor.x, ImGuiColorEditFlags_NoInputs);
-        UiTip("The graticule is the measurement scale drawn over the scopes - axis "
-              "lines, ticks and labels.");
-        ImGui::SliderFloat("Opacity", &g_set.graticuleOpacity, 0.0f, 1.0f);
-        UiReset(g_set.graticuleOpacity, UiDefaults().graticuleOpacity);
-    }
-
-    if (ImGui::CollapsingHeader("Layout", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Checkbox("Stack panels vertically", &g_set.layoutStacked);
-        UiReset(g_set.layoutStacked, UiDefaults().layoutStacked);
-        UiTip("Arrange multi-panel layouts top-to-bottom instead of left-to-right - "
-              "for a portrait monitor or a tall, narrow window. 2 panels stack; the "
-              "4-panel grid keeps panel 2 under panel 1. Right-clicking the 2 / 4 "
-              "buttons top-right flips this too.");
-    }
-
-    int count = (int)g_set.layout;
-    for (int i = 0; i < count; ++i) {
-        ImGui::PushID(1000 + i);
-        char hdr[64]; snprintf(hdr, sizeof(hdr), "Panel %d - %s", i + 1, ScopeTypeName(g_set.panelScope[i]));
-        if (ImGui::CollapsingHeader(hdr, ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::SetNextItemWidth(180 * u);
-            ScopeCombo("Scope", g_set.panelScope[i]);
-            if (g_panels[i].Scope()) g_panels[i].Scope()->DrawControls(g_set);
-        }
-        ImGui::PopID();
-    }
-
-    if (ImGui::CollapsingHeader("Preferences")) {
-        ImGui::Checkbox("Show tooltips", &g_set.showTooltips);
-        UiReset(g_set.showTooltips, UiDefaults().showTooltips);
-
-        // Turning the check on mid-session runs it right away (it normally
-        // fires once at startup; StartAsync ignores repeat calls).
-        bool updateSettingChanged =
-            ImGui::Checkbox("Check for updates at startup", &g_set.checkForUpdates);
-        updateSettingChanged |= UiReset(g_set.checkForUpdates, UiDefaults().checkForUpdates);
-        if (updateSettingChanged && g_set.checkForUpdates)
-            updatecheck::StartAsync();
-        UiTip("Once per launch, ask github.com for the newest HDRScopes release "
-              "and show a notice if it's newer than this build. Only the version "
-              "number is fetched; nothing is installed automatically.");
-
-        float fadePct = g_set.controlsFadeOpacity * 100.0f;
-        ImGui::SetNextItemWidth(160 * u);
-        if (ImGui::SliderFloat("Idle controls opacity", &fadePct, 0.0f, 100.0f, "%.0f%%",
-                               ImGuiSliderFlags_AlwaysClamp))
-            // The range check rejects NaN from ctrl-click text entry, which
-            // would otherwise latch into the fade filter and the global alpha.
-            g_set.controlsFadeOpacity = (fadePct >= 0.0f && fadePct <= 100.0f)
-                                            ? fadePct / 100.0f : UiDefaults().controlsFadeOpacity;
-        UiReset(g_set.controlsFadeOpacity, UiDefaults().controlsFadeOpacity);
-        UiTip("How visible the floating controls (scope pickers, top-right buttons) "
-              "stay while the mouse is outside the HDRScopes window, so they don't "
-              "block the scopes when you're just watching. 100% = never fade.");
-
-        if (ImGui::Button("Reset all settings to default")) {
-            // Keep the window placement; reset everything else to defaults.
-            Settings def;
-            def.wndL = g_set.wndL; def.wndT = g_set.wndT; def.wndR = g_set.wndR; def.wndB = g_set.wndB;
-            def.wndShow = g_set.wndShow; def.outputIndex = g_set.outputIndex;
-            g_set = def;
-            if (g_set.checkForUpdates) updatecheck::StartAsync();
-        }
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("Tip: right-click any individual setting to reset just that one to its default.");
-        ImGui::PopTextWrapPos();
-    }
-
-    if (ImGui::CollapsingHeader("Debug")) {
-        ImGui::Checkbox("Show test pattern source", &g_set.debugShowTestPattern);
-        UiTip("Expose a built-in synthetic test source (color sweeps and level steps) "
-              "as a capture input - for checking the scopes themselves.");
-        if (g_set.debugShowTestPattern) ImGui::Checkbox("Use test pattern", &g_set.useTestPattern);
-        else g_set.useTestPattern = false;
-    }
-
-    ImGui::PopStyleColor(3);
+    // Footer: how to reset, and what the gutter dot means.
+    const float fy = pos.y + size.y - footerH;
+    dl->AddLine(ImVec2(pos.x, fy), ImVec2(pos.x + size.x, fy), line);
+    ImFont* smallF = ui::Font(UiFont::Small);
+    const float ty = fy + (footerH - smallF->FontSize) * 0.5f;
+    dl->AddCircleFilled(ImVec2(pos.x + padX + 3.0f * u, floorf(fy + footerH * 0.5f) + 0.5f), 3.0f * u, ui::U(ui::col::Modified));
+    dl->AddText(smallF, smallF->FontSize, ImVec2(pos.x + padX + 13.0f * u, ty), ui::U(ui::col::TextFaint),
+                "= changed from default.  Right-click a setting to reset it.");
     ImGui::End();
 }
 
 // ---- update notice -----------------------------------------------------------
 // Shown once per session when the startup check found a newer GitHub release
-// (unless the user chose to skip that version).
-static void DrawUpdateNotice() {
+// (unless the user chose to skip that version). A card under the toolbar,
+// centered over the scopes.
+static void DrawUpdateNotice(float centerX) {
     static bool dismissed = false;
     std::string tag, url;
     if (dismissed || !updatecheck::NewerAvailable(&tag, &url)) return;
     if (tag == g_set.skipUpdateVersion) return;
     const float u = UiScale();
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + 48 * u),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
-    if (ImGui::Begin("Update available", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("HDRScopes %s is available (this is v%s).", tag.c_str(), HDRSCOPES_VERSION);
-        if (ImGui::Button("View release")) {
+    ImGui::SetNextWindowPos(ImVec2(centerX, vp->WorkPos.y + 56 * u), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * u);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * u, 14.0f * u));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::C(ui::col::Raised));
+    if (ImGui::Begin("##update", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
+        ImGui::PushFont(ui::Font(UiFont::Bold));
+        ImGui::TextUnformatted("Update available");
+        ImGui::PopFont();
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::C(ui::col::TextDim));
+        ImGui::Text("HDRScopes %s is out. You are running v%s.", tag.c_str(), HDRSCOPES_VERSION);
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(0.0f, 3.0f * u));
+        if (ui::Button("View release", ImVec2(0, 0), true)) {
             // >32 = success; keep the notice up if the browser didn't launch.
             if ((INT_PTR)ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr,
                                        SW_SHOWNORMAL) > 32)
@@ -497,14 +684,16 @@ static void DrawUpdateNotice() {
         UiTip("Open the release page in your browser to see what's new and "
               "download the update.");
         ImGui::SameLine();
-        if (ImGui::Button("Skip this version")) { g_set.skipUpdateVersion = tag; dismissed = true; }
+        if (ui::Button("Skip this version")) { g_set.skipUpdateVersion = tag; dismissed = true; }
         UiTip("Don't notify about this version again. The next release after "
               "it will show a notice as usual.");
         ImGui::SameLine();
-        if (ImGui::Button("Later")) dismissed = true;
+        if (ui::Button("Later")) dismissed = true;
         UiTip("Hide the notice for this session; it returns on the next launch.");
     }
     ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 // sRGB-encode an SDR-normalized linear value to an 8-bit string ("255+" if HDR).
@@ -516,15 +705,37 @@ static void Sdr8(float scrgb, float sdrNorm, char* out, size_t n) {
     snprintf(out, n, "%d", (int)(e * 255.0f + 0.5f));
 }
 
+struct ControlRect { ImVec2 min, max; };
+
+static ControlRect PlacePanelChips(ImVec2 pos, ImVec2 size, float left, float right,
+                                   const ControlRect& toolbar, const ControlRect placed[], int count) {
+    pos.x = std::clamp(pos.x, left, std::max(left, right - size.x));
+    const float gap = 6.0f * UiScale();
+    float oldY;
+    do {
+        oldY = pos.y;
+        auto avoid = [&](const ControlRect& r) {
+            if (pos.x < r.max.x + gap && pos.x + size.x + gap > r.min.x &&
+                pos.y < r.max.y + gap && pos.y + size.y + gap > r.min.y)
+                pos.y = r.max.y + gap;
+        };
+        avoid(toolbar);
+        for (int i = 0; i < count; ++i) avoid(placed[i]);
+    } while (pos.y != oldY);
+    return { pos, ImVec2(pos.x + size.x, pos.y + size.y) };
+}
+
 // L/R/G/B nit readout (+ optional 8-bit SDR) top-center. Shows the hovered
 // pixel when the cursor is over the target region; otherwise falls back to the
 // per-channel PEAKS of the region (four independent maxima — the brightest
-// pixel in luminance is not necessarily the brightest in any one channel).
-// The optional average luminance is a region statistic, so it trails the first
-// line in both modes.
+// pixel in luminance is not necessarily the brightest in any one channel). A
+// badge says which of the two it is. The optional average luminance is a
+// region statistic, so it trails the channels in both modes. Values sit in
+// fixed-width cells, so the block neither shifts nor resizes as they change.
 static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float sdrNits,
                              const float peakLRGB[4], float avgLum, bool peaksValid,
-                             ImVec2 a0, ImVec2 a1, float avoidLeftX, float avoidRightX) {
+                             ImVec2 a0, ImVec2 a1, ImVec2 area0, ImVec2 area1,
+                             const ControlRect& toolbar, const ControlRect chips[], int count, int panel) {
     if (!s.showHoverReadout) return;
     const bool peaks = !probe.probeValid;
     if (peaks && !peaksValid) return;
@@ -537,71 +748,172 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
         lum = 0.2126390 * probe.probeRGB[0] + 0.7151686 * probe.probeRGB[1] + 0.0721923 * probe.probeRGB[2];
         rgb[0] = probe.probeRGB[0]; rgb[1] = probe.probeRGB[1]; rgb[2] = probe.probeRGB[2];
     }
-    char vl[32], vr[32], vg[32], vb[32];
-    FormatNits(std::max(0.0, lum) * 80.0,     vl, sizeof(vl));
-    FormatNits(std::max(0.0f, rgb[0]) * 80.0, vr, sizeof(vr));
-    FormatNits(std::max(0.0f, rgb[1]) * 80.0, vg, sizeof(vg));
-    FormatNits(std::max(0.0f, rgb[2]) * 80.0, vb, sizeof(vb));
 
+    // Cells: L, R, G, B and optionally the region average.
+    struct Cell { const char* cap; ImU32 capCol; char val[32]; char sub[8]; };
+    const ImU32 white = ui::U(ui::col::Text), dim = ui::U(ui::col::TextDim), faint = ui::U(ui::col::TextFaint);
     // Channel letters get channel colors (blue brightened so it reads on black).
-    const ImU32 white = IM_COL32(235, 235, 235, 240);
-    const ImU32 dim   = IM_COL32(180, 200, 235, 230);
-    const ImU32 colR  = IM_COL32(255,  40,  40, 240);
-    const ImU32 colG  = IM_COL32( 40, 220,  40, 240);
-    const ImU32 colB  = IM_COL32(  0, 123, 255, 240);
-
-    struct Seg { char txt[40]; ImU32 col; };
-    Seg segs[16]; int nseg = 0;
-    auto add = [&](const char* t, ImU32 c) {
-        snprintf(segs[nseg].txt, sizeof(segs[nseg].txt), "%s", t); segs[nseg].col = c; ++nseg;
+    Cell cells[5] = {
+        { "L", dim, "", "" },
+        { "R", IM_COL32(255,  70,  70, 255), "", "" },
+        { "G", IM_COL32( 60, 225,  60, 255), "", "" },
+        { "B", IM_COL32( 40, 140, 255, 255), "", "" },
+        { "AVG", faint, "", "" },
     };
-    add("L ", white); add(vl, white); add("    ", white);
-    add("R ", colR);  add(vr, white); add("   ", white);
-    add("G ", colG);  add(vg, white); add("   ", white);
-    add("B ", colB);  add(vb, white); add(peaks ? "   peak nits" : "   nits", white);
+    // The figures change every frame, so each gets a slot as wide as the
+    // longest string the format produces, and the plate keeps its size. That
+    // takes a bound on the decimals. 6 reaches the floor of what the capture
+    // can carry: half-float scRGB steps by 0.0000048 nits next to black, which
+    // is also about the first 12-bit PQ code value (0.0000037 nits full range).
+    // kSlot is the longest string; integers up to seven digits are narrower.
+    const int kDecimals = 6;
+    const char* const kSlot = "0.000000";
+    FormatNits(std::max(0.0, lum) * 80.0, cells[0].val, sizeof(cells[0].val), kDecimals);
+    for (int c = 0; c < 3; ++c) FormatNits(std::max(0.0f, rgb[c]) * 80.0, cells[c + 1].val, sizeof(cells[c + 1].val), kDecimals);
+    int ncell = 4;
     if (s.showAvgLuminance && peaksValid) {
-        char va[32];
-        FormatNits(std::max(0.0f, avgLum) * 80.0, va, sizeof(va));
-        add("     avg ", dim); add(va, white);
+        FormatNits(std::max(0.0f, avgLum) * 80.0, cells[4].val, sizeof(cells[4].val), kDecimals);
+        ncell = 5;
     }
-
-    float widths[16]; float total = 0;
-    for (int i = 0; i < nseg; ++i) { widths[i] = ImGui::CalcTextSize(segs[i].txt).x; total += widths[i]; }
-
-    char line2[160] = "";
     if (s.showSdr8bit) {
-        float sn = sdrNits / 80.0f;
-        char r[8], g[8], b[8];
-        Sdr8(rgb[0], sn, r, sizeof(r)); Sdr8(rgb[1], sn, g, sizeof(g)); Sdr8(rgb[2], sn, b, sizeof(b));
-        snprintf(line2, sizeof(line2), "SDR  %s, %s, %s", r, g, b);
+        const float sn = sdrNits / 80.0f;
+        for (int c = 0; c < 3; ++c) Sdr8(rgb[c], sn, cells[c + 1].sub, sizeof(cells[c + 1].sub));
     }
+
+    const float u = UiScale();
+    ImFont* capF = ui::Font(UiFont::Bold);         // channel letters
+    ImFont* badgeF = ui::Font(UiFont::SmallBold);  // PEAK / PIXEL
+    ImFont* subF = ui::Font(UiFont::Small);        // unit, 8-bit row
+    auto width = [](ImFont* f, const char* t) { return f->CalcTextSizeA(f->FontSize, FLT_MAX, 0.0f, t).x; };
+
+    const bool twoLine = s.showSdr8bit;
+    const float padX = 12.0f * u, padY = 7.0f * u, capGap = 6.0f * u;
+    const char* badge = peaks ? "PEAK" : "PIXEL";
+    const float badgeW = std::max(width(badgeF, "PEAK"), width(badgeF, "PIXEL")) + 14.0f * u;
+    // Each row is named at its start: "nits" for the figures, "8-bit SDR"
+    // for the code values under them.
+    const char* row1 = "nits";
+    const char* row2 = "8-bit SDR";
+    const float rowLabW = std::max(width(subF, row1), twoLine ? width(subF, row2) : 0.0f);
+
+    // Large figures when the panel has room for them; a tighter, body-size
+    // variant otherwise (quad layouts, small windows).
+    //
+    // Segoe UI Semibold (the large variant) has proportional figures: its "1"
+    // is a quarter narrower than its "4". Such a font's digits are set one by
+    // one on a common whole-pixel advance, so the columns of a figure hold
+    // still while its digits change. The regular face is tabular as it is.
+    struct Figures { ImFont* font; float digitW; };  // digitW 0: set as plain text
+    auto figures = [](ImFont* f) {
+        float lo = FLT_MAX, hi = 0.0f;
+        for (char d = '0'; d <= '9'; ++d) {
+            const float adv = f->GetCharAdvance((ImWchar)d);
+            lo = std::min(lo, adv); hi = std::max(hi, adv);
+        }
+        return Figures{ f, hi - lo > 0.01f ? roundf(hi) : 0.0f };
+    };
+    auto isDigit = [](char ch) { return ch >= '0' && ch <= '9'; };
+    auto figW = [&](const Figures& g, const char* t) {
+        if (g.digitW <= 0.0f) return width(g.font, t);
+        float w = 0.0f;
+        for (; *t; ++t) w += isDigit(*t) ? g.digitW : g.font->GetCharAdvance((ImWchar)(unsigned char)*t);
+        return w;
+    };
+    Figures fig = figures(ui::Font(UiFont::Large));
+    float cellW[5], total = 0.0f, cellGap = 18.0f * u;
+    for (int pass = 0; pass < 2; ++pass) {
+        const float slot = ceilf(figW(fig, kSlot));
+        total = badgeW + 12.0f * u + rowLabW + 12.0f * u;
+        for (int c = 0; c < ncell; ++c) {
+            // (max: an out-of-range value of eight or more digits still must not overlap its neighbor)
+            cellW[c] = width(capF, cells[c].cap) + capGap + std::max(slot, figW(fig, cells[c].val));
+            total += cellW[c] + (c + 1 < ncell ? cellGap : 0.0f);
+        }
+        if (pass == 0 && total + padX * 2.0f > (a1.x - a0.x) * 0.6f) { fig = figures(ui::Font(UiFont::Body)); cellGap = 11.0f * u; }
+        else break;
+    }
+    ImFont* valF = fig.font;
+
+    const float lineH = valF->FontSize, subH = subF->FontSize;
+    const float bh = lineH + (twoLine ? subH + 1.0f * u : 0.0f);
+    const float half = total * 0.5f + padX;
+    float cx = floorf((a0.x + a1.x) * 0.5f);
+    float y = a0.y + 10.0f * u + padY;
+    // Prefer the first row in this panel. A picker already below the
+    // toolbar only obstructs the second row, at its actual position.
+    const float gap = 14.0f * u;
+    const bool chipOnTop = chips[panel].min.y < toolbar.max.y;
+    const float lo = std::max(a0.x + 8.0f * u, chipOnTop ? chips[panel].max.x + gap : a0.x) + half;
+    const float hi = std::min(a1.x - 8.0f * u, toolbar.min.x - gap) - half;
+    if (lo <= hi) {
+        cx = std::clamp(cx, lo, hi);
+    } else {
+        // Keep the whole readout on screen when it is wider than its panel.
+        if (area1.x - area0.x >= 2.0f * half)
+            cx = std::clamp(cx, area0.x + half, area1.x - half);
+        else
+            cx = (area0.x + area1.x) * 0.5f;
+        y = toolbar.max.y + 6.0f * u + padY;
+    }
+    // A zoom chip can extend out of a neighboring panel, too.
+    float oldY;
+    do {
+        oldY = y;
+        for (int i = 0; i < count; ++i) {
+            const ControlRect& c = chips[i];
+            if (cx + half > c.min.x && cx - half < c.max.x &&
+                y + bh + padY > c.min.y && y - padY < c.max.y)
+                y = c.max.y + 6.0f * u + padY;
+        }
+    } while (oldY != y);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float cx = (a0.x + a1.x) * 0.5f;
-    const float lineH = ImGui::GetTextLineHeight();
-    const float su = UiScale();
-    const float bw = std::max(total, line2[0] ? ImGui::CalcTextSize(line2).x : 0.0f);
-    float y = a0.y + 11 * su;  // moved 5px down so it clears the 10k line
-    // If the readout would run under the top-right button strip or (multi-panel
-    // layouts) the readout panel's top-left scope combo, drop it a row instead
-    // of colliding.
-    if ((avoidLeftX  > 0.0f && cx + bw * 0.5f + 8 * su > avoidLeftX) ||
-        (avoidRightX > 0.0f && cx - bw * 0.5f - 8 * su < avoidRightX))
-        y += ImGui::GetFrameHeight() + 6 * su;
-    float w2 = line2[0] ? ImGui::CalcTextSize(line2).x : 0.0f;
-
-    // Optional translucent black plate behind the readout for legibility.
+    float x = floorf(cx - total * 0.5f);
+    // Optional dark plate behind the readout for legibility. Nearly opaque:
+    // HDR traces behind it can be many times brighter than the text.
     if (s.readoutBg) {
-        float bh = lineH + (line2[0] ? lineH + 2 * su : 0);
-        ImVec2 p0(cx - bw * 0.5f - 6 * su, y - 3 * su);
-        ImVec2 p1(cx + bw * 0.5f + 6 * su, y + bh + 3 * su);
-        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 140), 4.0f * su);
+        const ImVec2 p0(x - padX, y - padY), p1(x + total + padX, y + bh + padY);
+        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 238), 9.0f * u);
+        dl->AddRect(p0, p1, ui::U(ui::col::Line), 9.0f * u);
     }
 
-    float x = cx - total * 0.5f;
-    for (int i = 0; i < nseg; ++i) { dl->AddText(ImVec2(x, y), segs[i].col, segs[i].txt); x += widths[i]; }
-    if (line2[0])
-        dl->AddText(ImVec2(cx - w2 * 0.5f, y + lineH + 2 * su), dim, line2);
+    // Baselines: captions and row names share the big figures' baseline.
+    const float capY = y + (valF->Ascent - capF->Ascent);
+    const float row1Y = y + (valF->Ascent - subF->Ascent), row2Y = y + lineH + 1.0f * u;
+
+    // Mode badge: filled for the live pixel sample, quiet for frame peaks.
+    {
+        const ImVec2 b0(x, floorf(y + (lineH - badgeF->FontSize) * 0.5f - 2.0f * u)), b1(x + badgeW, b0.y + badgeF->FontSize + 6.0f * u);
+        dl->AddRectFilled(b0, b1, ui::U(peaks ? 0x373737 : ui::col::Accent), 4.0f * u);
+        const float tw = width(badgeF, badge);
+        dl->AddText(badgeF, badgeF->FontSize, ImVec2(floorf(x + (badgeW - tw) * 0.5f), b0.y + 3.0f * u),
+                    ui::U(peaks ? ui::col::Text : ui::col::OnAccent), badge);
+    }
+    x += badgeW + 12.0f * u;
+    dl->AddText(subF, subF->FontSize, ImVec2(x, row1Y), dim, row1);
+    if (twoLine) dl->AddText(subF, subF->FontSize, ImVec2(x, row2Y), dim, row2);
+    x += rowLabW + 12.0f * u;
+    for (int c = 0; c < ncell; ++c) {
+        if (c == 4)  // the average is a different kind of number: set it apart
+            dl->AddLine(ImVec2(x - cellGap * 0.5f, y + 2.0f * u), ImVec2(x - cellGap * 0.5f, y + lineH - 1.0f * u), ui::U(0x454545));
+        const float capW = width(capF, cells[c].cap) + capGap;
+        dl->AddText(capF, capF->FontSize, ImVec2(x, capY), cells[c].capCol, cells[c].cap);
+        if (fig.digitW <= 0.0f) {
+            dl->AddText(valF, valF->FontSize, ImVec2(x + capW, y), white, cells[c].val);
+        } else {
+            // Each digit centered in the common advance (see Figures above).
+            float fx = x + capW;
+            for (const char* t = cells[c].val; *t; ++t) {
+                const float adv = valF->GetCharAdvance((ImWchar)(unsigned char)*t);
+                const bool digit = isDigit(*t);
+                dl->AddText(valF, valF->FontSize, ImVec2(fx + (digit ? (fig.digitW - adv) * 0.5f : 0.0f), y), white, t, t + 1);
+                fx += digit ? fig.digitW : adv;
+            }
+        }
+        if (twoLine && cells[c].sub[0])
+            dl->AddText(subF, subF->FontSize, ImVec2(x + capW, row2Y), white, cells[c].sub);
+        x += cellW[c] + (c + 1 < ncell ? cellGap : 0.0f);
+    }
 }
 
 // Quad-cell width that panel i's fixed-aspect scope (vectorscope/CIE) can
@@ -741,6 +1053,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // Scope math uses the *captured* monitor; UI brightness uses the monitor
         // the app window is on (they can differ on a mixed-HDR multi-monitor setup).
         ULONGLONG now = GetTickCount64();
+        FinishWindowPick(now);
         if (now - g_lastSdrQuery > 1000) {
             std::wstring capDev = g_capture.DeviceName();
             g_sdrWhiteNits = capDev.empty() ? sdrwhite::QueryPrimaryNits(200.0f)
@@ -831,6 +1144,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // ---- ImGui frame ----
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
         UiTipsEnabled() = g_set.showTooltips;
+        // Native widgets (including the color picker's previews) use this delay too.
+        ImGui::GetStyle().HoverDelayNormal = g_set.showTooltips ? 0.55f : FLT_MAX;
 
         ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos); ImGui::SetNextWindowSize(vp->WorkSize);
@@ -844,8 +1159,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         ImVec2 area1 = ImVec2(area0.x + ImGui::GetWindowSize().x, area0.y + ImGui::GetWindowSize().y);
         int count = (int)g_set.layout;
         const float u = UiScale();
-        // Reserve a small strip at the very top so the "10k" nit label isn't clipped.
-        ImVec2 scopeArea0 = ImVec2(area0.x, area0.y + 5.0f * u);
+
+        // Settings sidebar: docked beside the scopes (which reflow, so a plot
+        // stays fully visible while it is being tuned) when the window has
+        // room for both; in a small window it lies over their right edge.
+        const ImVec2 full1 = area1;
+        const float sidebarW = std::min(kSidebarW * u, full1.x - area0.x);
+        if (g_showControls && (full1.x - area0.x) >= sidebarW + 560.0f * u) area1.x -= sidebarW;
+        ImVec2 scopeArea0 = area0;
 
         // Quad layout: when one column holds only fixed-aspect scopes
         // (vectorscope/CIE) and the other only stretchy ones, shift the
@@ -856,10 +1177,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // {1,3} the bottom, and it's the horizontal divider that moves.
         const bool stacked = g_set.layoutStacked;
         float split = -1.0f;
+        // Layout uses the margins and aspect ratios of this frame's scopes.
+        for (int i = 0; i < count; ++i) g_panels[i].EnsureScope(g_set.panelScope[i]);
         if (count == 4) {
-            // Materialize any scope-type changes now so the split is computed
-            // from the scopes actually drawn this frame (no one-frame lag).
-            for (int i = 0; i < count; ++i) g_panels[i].EnsureScope(g_set.panelScope[i]);
             const float pad = 2.0f;  // matches LayoutRects
             // Divider axis: x across columns, or y across stacked rows. cell
             // is the cell's fixed extent on the other axis.
@@ -876,25 +1196,74 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             else if (first > 0.0f && second <= 0.0f) split = std::min(mid, lo + pad + first);
         }
         ImVec2 r0[4], r1[4]; LayoutRects(scopeArea0, area1, count, stacked, split, r0, r1);
-        for (int i = 0; i < count; ++i)
-            g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
 
-        // Panel borders.
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        for (int i = 0; i < count; ++i)
-            dl->AddRect(r0[i], r1[i], IM_COL32(60, 60, 60, 255));
+        // The panel the settings sidebar is editing (Scopes tab), or -1.
+        const int editing = (g_showControls && g_settingsTab == 1) ? std::clamp(g_settingsPanel, 0, count - 1) : -1;
 
-        // Per-panel combos sit right of each scope's left label margin (30px
-        // for the waveform nit labels) so they never cover the numbers.
-        auto panelComboX = [&](int i) {
+        // Each panel's scope picker sits at its top-left, right of the scope's
+        // left label margin (the waveform's nit labels) so it never covers the
+        // numbers. A zoomed panel shows its zoom next to it.
+        const float chipH = kChipH * u, chipTop = 10.0f * u;
+        auto panelChipX = [&](int i) {
             float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
-            return (ml + 8.0f) * u;
+            return (std::max(ml, 2.0f) + 8.0f) * u;
         };
 
-        // Top-right strip geometry (the readout needs it to dodge the buttons).
-        const float comboW = ScopeComboWidth(g_set.panelScope[0]);
-        float stripY = area0.y + 11 * u;                                       // 5px down to clear the 10k line
-        float stripX = area1.x - 240 * u - (count == 1 ? comboW + 8 * u : 0);  // 80px right, snug in the corner
+        // Top-right toolbar geometry (the readout needs it to dodge the buttons):
+        // [zoom] | [1][2][4] | [Settings].
+        const float tbH = 32.0f * u, tbPad = 3.0f * u, btnH = tbH - tbPad * 2.0f, sepW = 9.0f * u;
+        const float zoomW = ImGui::CalcTextSize("00.00\xC3\x97").x + 39.0f * u;
+        const float layW = 30.0f * u;
+        // The toolbar shares the top-right panel's first row with that panel's
+        // chip; when the panel is too narrow for both, Settings drops its label.
+        int trp = 0;
+        for (int i = 1; i < count; ++i)
+            if (r0[i].y < r0[0].y + 1.0f && r1[i].x > r1[trp].x) trp = i;
+        const float setWFull = ImGui::CalcTextSize("Settings").x + 41.0f * u;
+        const float tbRest = tbPad * 2.0f + zoomW + sepW + layW * 3.0f + sepW;
+        const bool tbCompact = (r1[trp].x - r0[trp].x) <
+                               panelChipX(trp) + ScopeChipWidth(g_set.panelScope[trp]) + 16.0f * u + tbRest + setWFull + 10.0f * u;
+        const float setW = tbCompact ? layW : setWFull;
+        const float tbW = tbRest + setW;
+        const float stripX = area1.x - tbW - 10.0f * u, stripY = area0.y + chipTop - 3.0f * u;
+
+        const ControlRect toolbar{ ImVec2(stripX, stripY), ImVec2(stripX + tbW, stripY + tbH) };
+        ControlRect chips[4];
+        char zoomLabel[4][24]{};
+        float zoomWidth[4]{};
+        bool overControls = ImGui::IsMouseHoveringRect(toolbar.min, toolbar.max);
+        for (int i = 0; i < count; ++i) {
+            ImVec2 cp(r0[i].x + panelChipX(i), r0[i].y + chipTop);
+            // A narrow quad column can put even the settings segment outside
+            // the scope area. Keep the group reachable and clear nearby chips.
+            if (g_set.zoom[i] > 1.001f) {
+                snprintf(zoomLabel[i], sizeof(zoomLabel[i]), "%.2f\xC3\x97", g_set.zoom[i]);
+                zoomWidth[i] = ImGui::CalcTextSize(zoomLabel[i]).x + 36.0f * u;
+            }
+            const float chipsW = ScopeChipWidth(g_set.panelScope[i]) + (zoomWidth[i] ? zoomWidth[i] + 6.0f * u : 0.0f);
+            chips[i] = PlacePanelChips(cp, ImVec2(chipsW, chipH), area0.x, area1.x, toolbar, chips, i);
+            overControls |= ImGui::IsMouseHoveringRect(chips[i].min, chips[i].max);
+        }
+        for (int i = 0; i < count; ++i)
+            g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB, overControls, g_ctrlAlpha);
+
+        // Hairline dividers in the gaps between panels (no boxes: the plots
+        // run to the window edge).
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        {
+            const ImU32 line = ui::U(ui::col::Line);
+            const float gap = 2.0f;  // LayoutRects' pad: half the gap between panels
+            for (int i = 0; i < count; ++i) {
+                if (r1[i].x < area1.x - 1.0f)
+                    dl->AddLine(ImVec2(r1[i].x + gap, r0[i].y), ImVec2(r1[i].x + gap, r1[i].y), line);
+                if (r1[i].y < area1.y - 1.0f)
+                    dl->AddLine(ImVec2(r0[i].x, r1[i].y + gap), ImVec2(r1[i].x, r1[i].y + gap), line);
+            }
+            // While the Scopes tab is open, outline the panel it is editing.
+            if (editing >= 0 && count > 1)
+                dl->AddRect(ImVec2(r0[editing].x + 1.0f, r0[editing].y + 1.0f), ImVec2(r1[editing].x - 1.0f, r1[editing].y - 1.0f),
+                            ui::U(0x5a5a5a), 0.0f, 0, 1.0f);
+        }
 
         // Hover readout: centered over the widest panel touching the top edge
         // (with an off-center quad split that's the stretchy scope, which has
@@ -911,82 +1280,114 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             float dw = (r1[i].x - r0[i].x) - (r1[rp].x - r0[rp].x);
             if (dw > 1.0f || (fabsf(dw) <= 1.0f && stretchy(i) && !stretchy(rp))) rp = i;
         }
-        ImVec2 readout0 = (count == 1) ? area0 : ImVec2(r0[rp].x, area0.y);
-        ImVec2 readout1 = (count == 1) ? area1 : ImVec2(r1[rp].x, area1.y);
-        // That panel's scope combo sits at its top-left; dodge it (and the strip).
-        const float avoidRightX = (count > 1)
-            ? r0[rp].x + panelComboX(rp) + ScopeComboWidth(g_set.panelScope[rp]) + 8 * u : -1.0f;
+        ImVec2 readout0 = ImVec2(r0[rp].x, area0.y);
+        ImVec2 readout1 = ImVec2(r1[rp].x, area1.y);
         DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid, readout0, readout1,
-                         stripX, avoidRightX);
+                         area0, area1, toolbar, chips, count, rp);
 
-        // Opaque widget backgrounds for the floating top strips (so they read
-        // clearly over the scope graphs instead of being semi-transparent).
-        auto pushOpaqueWidgets = [] {
-            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.20f, 0.42f, 0.78f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.54f, 0.92f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.16f, 0.36f, 0.70f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(0.16f, 0.30f, 0.55f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.24f, 0.42f, 0.72f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(0.28f, 0.48f, 0.80f, 1.0f));
-        };
-
-        // Top-right strip: (single layout) [scope combo] [Zoom] [1][2][4][Controls].
-        // The whole floating-controls layer fades while the cursor is outside
-        // the window (Preferences > Idle controls opacity).
+        // The whole floating-controls layer (toolbar + pickers) fades while
+        // the cursor is outside the window (View > Floating controls).
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_ctrlAlpha);
-        ImGui::SetCursorScreenPos(ImVec2(stripX, stripY));
-        pushOpaqueWidgets();
-        if (count == 1) {
-            ImGui::PushID(3000);
-            ScopeCombo("##sc0", g_set.panelScope[0], true); ImGui::PopID(); ImGui::SameLine();
-        }
-        char zlbl[32]; snprintf(zlbl, sizeof(zlbl), "Zoom %.2fx", g_set.zoom[0]);
-        if (ImGui::Button(zlbl)) { for (int i = 0; i < 4; ++i) { g_set.zoom[i] = 1; g_set.panX[i] = g_set.panY[i] = 0; } }
-        ImGui::SameLine();
-        // Right-clicking 2 or 4 flips the stacked option (same as Controls > Layout).
-        if (ImGui::Button("1")) g_set.layout = LayoutMode::Single; ImGui::SameLine();
-        if (ImGui::Button("2")) g_set.layout = LayoutMode::SideBySide;
-        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
-        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
-        if (ImGui::Button("4")) g_set.layout = LayoutMode::Quad;
-        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
-        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
-        float ctrlBtnX = ImGui::GetCursorScreenPos().x;
-        if (ImGui::Button("Controls")) g_showControls = !g_showControls;
-        ImGui::PopStyleColor(6);
+        {
+            ui::Plate(dl, ImVec2(stripX, stripY), ImVec2(stripX + tbW, stripY + tbH), 9.0f * u, 1.0f);
+            float x = stripX + tbPad;
+            const float by = stripY + tbPad;
+            auto separator = [&] {
+                dl->AddLine(ImVec2(floorf(x + sepW * 0.5f), by + 5.0f * u), ImVec2(floorf(x + sepW * 0.5f), by + btnH - 5.0f * u), ui::U(ui::col::Border));
+                x += sepW;
+            };
 
-        // In multi-layout, each panel gets its own scope combo at its top-left.
-        if (count > 1) {
-            pushOpaqueWidgets();
-            for (int i = 0; i < count; ++i) {
-                ImGui::SetCursorScreenPos(ImVec2(r0[i].x + panelComboX(i), r0[i].y + 6 * u));
-                ImGui::PushID(2000 + i);
-                ScopeCombo("##sc", g_set.panelScope[i], true);
+            // Zoom: the largest zoom on screen; click resets every panel.
+            float zmax = 1.0f;
+            for (int i = 0; i < count; ++i) zmax = std::max(zmax, g_set.zoom[i]);
+            char zlbl[32]; snprintf(zlbl, sizeof(zlbl), "%.2f\xC3\x97", zmax);
+            ImGui::SetCursorScreenPos(ImVec2(x, by));
+            if (ui::ToolButton("##zoom", ui::Icon::Zoom, true, zlbl, false, ImVec2(zoomW, btnH),
+                               zmax > 1.001f ? ui::col::Text : ui::col::TextDim))
+                for (int i = 0; i < 4; ++i) { g_set.zoom[i] = 1; g_set.panX[i] = g_set.panY[i] = 0; }
+            UiTip("Zoom\n"
+                  "Scroll over a scope to zoom in.\n"
+                  "Middle-drag to pan.\n"
+                  "Click here to reset every panel.");
+            x += zoomW;
+            separator();
+
+            // Layout. Right-clicking 2 or 4 flips the stacked option (same as
+            // View > Stack vertically), and the icons show which way it is.
+            struct Lay { LayoutMode mode; ui::Icon icon; const char* tip; };
+            const Lay lays[3] = {
+                { LayoutMode::Single, ui::Icon::Single, "One scope." },
+                { LayoutMode::SideBySide, stacked ? ui::Icon::SplitStacked : ui::Icon::Split,
+                  "Two scopes. Click again, or right-click, to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)." },
+                { LayoutMode::Quad, ui::Icon::Quad,
+                  "Four scopes. Click again, or right-click, to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)." },
+            };
+            for (int k = 0; k < 3; ++k) {
+                ImGui::SetCursorScreenPos(ImVec2(x, by));
+                ImGui::PushID(3100 + k);
+                if (ui::ToolButton("##layout", lays[k].icon, true, nullptr, g_set.layout == lays[k].mode, ImVec2(layW, btnH), ui::col::TextDim)) {
+                    // Clicking the layout that is already active flips its orientation.
+                    if (k > 0 && g_set.layout == lays[k].mode) g_set.layoutStacked = !g_set.layoutStacked;
+                    g_set.layout = lays[k].mode;
+                }
+                if (k > 0 && UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
+                UiTip(lays[k].tip);
                 ImGui::PopID();
+                x += layW;
             }
-            ImGui::PopStyleColor(6);
+            separator();
+
+            ImGui::SetCursorScreenPos(ImVec2(x, by));
+            if (ui::ToolButton("##settings", ui::Icon::Gear, true, tbCompact ? nullptr : "Settings", g_showControls, ImVec2(setW, btnH), ui::col::TextDim))
+                g_showControls = !g_showControls;
+            UiTip("Settings for the app and every scope.");
+        }
+
+        for (int i = 0; i < count; ++i) {
+            const ImVec2 cp = chips[i].min;
+            ScopePickerChip(i, cp, editing == i);
+            if (zoomWidth[i] > 0.0f) {
+                // Zoom chip: shows this panel's zoom; click resets just this panel.
+                const ImVec2 zp(chips[i].max.x - zoomWidth[i], cp.y), zs(zoomWidth[i], chipH);
+                ImGui::PushID(3200 + i);
+                ImGui::SetCursorScreenPos(zp);
+                const bool reset = ui::HitButton("##zoomchip", zs);
+                const bool hov = ImGui::IsItemHovered();
+                UiTip("This panel is zoomed in. Click to reset it.");
+                ImGui::PopID();
+                const ImVec2 zq(zp.x + zs.x, zp.y + zs.y);
+                dl->AddRectFilled(zp, zq, ui::U(hov ? ui::col::Control : ui::col::Panel), 7.0f * u);
+                dl->AddRect(zp, zq, ui::U(hov ? ui::col::BorderHi : ui::col::Border), 7.0f * u);
+                dl->AddText(ImVec2(zp.x + 11.0f * u, floorf(zp.y + (zs.y - ImGui::GetFontSize()) * 0.5f)), ui::U(ui::col::Text), zoomLabel[i]);
+                ui::DrawIcon(dl, ui::Icon::Close, ImVec2(zq.x - 13.0f * u, zp.y + zs.y * 0.5f), 7.0f * u, ui::U(hov ? ui::col::Text : ui::col::TextFaint));
+                if (reset) { g_set.zoom[i] = 1; g_set.panX[i] = g_set.panY[i] = 0; }
+            }
         }
         ImGui::PopStyleVar();  // floating-controls fade alpha
 
-        // Bottom-right FPS.
+        // FPS, bottom-right of the scopes, above that panel's axis labels.
         if (g_set.showFps) {
-            char fps[32]; snprintf(fps, sizeof(fps), "%.0f FPS", ImGui::GetIO().Framerate);
-            float fsz = ImGui::GetFontSize() * 0.85f;            // slightly smaller font
-            float w = ImGui::CalcTextSize(fps).x * 0.85f;
-            dl->AddText(ImGui::GetFont(), fsz, ImVec2(area1.x - w - 16 * u, area1.y - 24 * u),  // 6px left, 2px up
-                        IM_COL32(200, 200, 200, 220), fps);
+            char fps[32]; snprintf(fps, sizeof(fps), "%.0f fps", ImGui::GetIO().Framerate);
+            ImFont* f = ui::Font(UiFont::Small);
+            const float w = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0.0f, fps).x;
+            IScope* corner = g_panels[count - 1].Scope();
+            const Margins cm = corner ? corner->GetMargins(g_set) : Margins{};
+            const ImVec2 fp(area1.x - w - (std::max(cm.r, 2.0f) + 10.0f) * u, area1.y - f->FontSize - (cm.b + 8.0f) * u);
+            // On a plate: it sits over whatever the corner panel plots there.
+            dl->AddRectFilled(ImVec2(fp.x - 6.0f * u, fp.y - 2.0f * u), ImVec2(fp.x + w + 6.0f * u, fp.y + f->FontSize + 2.0f * u),
+                              IM_COL32(0, 0, 0, 240), 4.0f * u);
+            dl->AddText(f, f->FontSize, fp, ui::U(ui::col::TextFaint), fps);
         }
 
         ImGui::End();
         ImGui::PopStyleVar();
 
-        // Controls popup appears just under the Controls button.
-        DrawControlsWindow(ctrlBtnX, area0.y + 34 * u);
-        DrawUpdateNotice();
+        DrawSettingsPanel(ImVec2(full1.x - sidebarW, area0.y), ImVec2(sidebarW, full1.y - area0.y), count);
+        DrawUpdateNotice((area0.x + area1.x) * 0.5f);
 
         ImGui::Render();
         ID3D11RenderTargetView* rtv = g_d3d.BackBufferRTV();
-        const float clear[4] = { 0.01f, 0.01f, 0.01f, 1.0f };
+        const float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
         g_d3d.Context()->OMSetRenderTargets(1, &rtv, nullptr);
         g_d3d.Context()->ClearRenderTargetView(rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

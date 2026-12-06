@@ -2,7 +2,7 @@
 #include "util/ShaderCompiler.h"
 #include "util/PQ.h"
 #include "util/Format.h"
-#include "util/UiReset.h"
+#include "util/UiKit.h"
 #include <algorithm>
 #include <cmath>
 
@@ -48,8 +48,9 @@ bool WaveformScope::Init(ID3D11Device* dev) {
 }
 
 Margins WaveformScope::GetMargins(const Settings&) const {
-    // Only a left margin (room for nit labels); graph is flush top/right/bottom.
-    return { 30.0f, 0.0f, 0.0f, 0.0f };
+    // A left margin (room for nit labels) and just enough on top for the 10k
+    // label to sit centered on its line; the graph is flush right and bottom.
+    return { 40.0f, 0.0f, 10.0f, 0.0f };
 }
 
 void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,
@@ -268,7 +269,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
     const ImVec4 gc = ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity);
     const ImU32 colMajor = ImGui::GetColorU32(gc);
     const ImU32 colMinor = ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f));
-    const ImU32 colText  = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText  = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.8f, s.graticuleOpacity)));
 
     // Major decade lines span the graph (clipped to it).
     const double decades[] = { 1, 10, 100, 1000, 10000 };
@@ -279,13 +280,14 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
     }
     dl->PopClipRect();
 
-    // 10% minor ticks sit OUTSIDE the graph in the left margin (left-20 .. left).
+    // 10% minor ticks sit OUTSIDE the graph in the left margin, the half-decade
+    // one a little longer.
     for (double dec : decades) {
         if (dec >= 10000.0) break;
         for (int m = 2; m <= 9; ++m) {
             double n = dec * m; if (n > 10000.0) break;
             float my = NitsToScreenY(n, f, s);
-            if (inRange(my)) dl->AddLine(ImVec2(left - 20.0f * u, my), ImVec2(left, my), colMinor, 1.0f);
+            if (inRange(my)) dl->AddLine(ImVec2(left - (m == 5 ? 9.0f : 5.0f) * u, my), ImVec2(left, my), colMinor, 1.0f);
         }
     }
 
@@ -298,8 +300,14 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         if (dec >= 1000.0) snprintf(lab, sizeof(lab), "%gk", dec / 1000.0);
         else               snprintf(lab, sizeof(lab), "%g", dec);
         ImVec2 ts = ImGui::CalcTextSize(lab);
-        float ly = std::max(y - ts.y * 0.5f, top);
-        dl->AddText(ImVec2(left - 4.0f * u - ts.x, ly), colText, lab);
+        float ly = std::max(y - ts.y * 0.5f, top - 10.0f * u);
+        dl->AddText(ImVec2(left - 12.0f * u - ts.x, ly), colText, lab);
+    }
+    // Axis unit, in the gutter's bottom corner (below the lowest label).
+    {
+        const ImVec2 ts = ImGui::CalcTextSize("nits");
+        if (NitsToScreenY(1.0, f, s) < bot - ts.y * 2.0f)
+            dl->AddText(ImVec2(left - 8.0f * u - ts.x, bot - ts.y - 3.0f * u), colMinor, "nits");
     }
 
     // Extents white envelope line (style 1).
@@ -333,41 +341,81 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         dl->PopClipRect();
     }
 
-    // Reference lines (draggable).
+    // Reference lines (draggable). A line under the cursor lights up and shows
+    // the resize cursor, which is what tells the user it can be grabbed.
     ImGuiIO& io = ImGui::GetIO();
-    bool hovered = ImGui::IsMouseHoveringRect(f.graphP0, f.graphP1);
-    const int refAlpha = (int)(std::clamp(s.refLineOpacity, 0.0f, 1.0f) * 255.0f);
+    const float refAlphaF = std::clamp(s.refLineOpacity, 0.0f, 1.0f);
+    bool refHot = false;  // the cursor is on (or dragging) a reference line
+    int clickedRef = -1;
+    bool clickedTag = false;
+    float closestLine = FLT_MAX;
+    dl->PushClipRect(f.graphP0, f.graphP1, true);
     for (size_t i = 0; i < s.refLines.size(); ++i) {
         if (!s.refLines[i].enabled) continue;
         float y = NitsToScreenY(s.refLines[i].nits, f, s);
         if (!inRange(y)) continue;
-        ImU32 col = IM_COL32(255, 210, 90, refAlpha);
-        dl->PushClipRect(f.graphP0, f.graphP1, true);
-        dl->AddLine(ImVec2(left, y), ImVec2(right, y), col, std::max(1.0f, s.refLineThickness));
-        dl->PopClipRect();
-        // Label sits inside the plot at the left edge, matching the graticule
-        // labels' side (those live outside; keeping this inside avoids overlap).
-        char lab[32]; snprintf(lab, sizeof(lab), "%.0f", s.refLines[i].nits);
-        dl->AddText(ImVec2(left + 6.0f * u, y - ImGui::GetFontSize() - 1.0f * u), col, lab);
+        char lab[32]; FormatNits(s.refLines[i].nits, lab, sizeof(lab));
+        const ImVec2 ts = ImGui::CalcTextSize(lab);
+        const float gripW = 7.0f * u;
+        const ImVec2 tp(left + 8.0f * u, std::max(top + u, y - ts.y - 5.0f * u));
+        const ImVec2 a(tp.x - 5.0f * u, tp.y - 1.0f * u), b(tp.x + gripW + 5.0f * u + ts.x + 5.0f * u, tp.y + ts.y + 1.0f * u);
+        const bool onTag = ImGui::IsMouseHoveringRect(a, b);
+        const bool grabbed = draggingRef_ == (int)i;
+        const bool hot = grabbed || (draggingRef_ < 0 && f.graphHovered && (onTag || fabsf(io.MousePos.y - y) < 5.0f * u));
+        if (hot) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS); refHot = true; }
+        const ImU32 col = IM_COL32(255, 210, 90, (int)((hot ? std::max(refAlphaF, 0.85f) : refAlphaF) * 255.0f));
+        dl->AddLine(ImVec2(left, y), ImVec2(right, y), col, std::max(1.0f, s.refLineThickness) + (hot ? 1.0f : 0.0f));
+        // Value tag inside the plot at the left edge, matching the graticule
+        // labels' side (those live outside; keeping this inside avoids
+        // overlap). Kept legible even when the line itself is set very faint.
+        // A grip in front of the number marks the tag as the handle. Being a
+        // control, the tag fades with the other floating controls while the
+        // cursor is away (the line stays: it is part of the measurement). Its
+        // number says which level the line marks, so it goes only half as
+        // transparent as the plate, outline and grip.
+        const float tagFade = hot ? 1.0f : std::clamp(f.controlsAlpha, 0.0f, 1.0f);
+        const float tagAlpha = hot ? 1.0f : std::max(refAlphaF, 0.7f);
+        const ImU32 tagCol = IM_COL32(255, 210, 90, (int)(tagAlpha * tagFade * 255.0f));
+        const ImU32 numCol = IM_COL32(255, 210, 90, (int)(tagAlpha * (0.5f + 0.5f * tagFade) * 255.0f));
+        if (tagFade > 0.0f) {
+            dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, (int)(225.0f * tagFade)), 4.0f * u);
+            // Outlined like a handle even at rest; lit when it can be grabbed.
+            dl->AddRect(a, b, hot ? tagCol : IM_COL32(255, 210, 90, (int)(105.0f * tagFade)), 4.0f * u);
+            const float gy = floorf(tp.y + ts.y * 0.5f) + 0.5f;
+            for (int k = -1; k <= 1; ++k)
+                dl->AddLine(ImVec2(tp.x, gy + k * 3.0f * u), ImVec2(tp.x + gripW, gy + k * 3.0f * u), tagCol, 1.0f);
+        }
+        dl->AddText(ImVec2(tp.x + gripW + 5.0f * u, tp.y), numCol, lab);
 
-        if (hovered && io.MouseClicked[0] && fabsf(io.MousePos.y - y) < 5.0f * u) draggingRef_ = (int)i;
+        // Prefer the visible (last drawn) handle when tags overlap. Away
+        // from the tags, pick the nearest line inside the grab tolerance.
+        const float distance = fabsf(io.MousePos.y - y);
+        if (hot && !grabbed && io.MouseClicked[0] && (onTag || (!clickedTag && distance <= closestLine))) {
+            clickedRef = (int)i;
+            clickedTag = onTag;
+            closestLine = distance;
+            dragOffsetY_ = onTag ? y - io.MousePos.y : 0.0f;
+        }
     }
+    dl->PopClipRect();
+    if (clickedRef >= 0) draggingRef_ = clickedRef;
     if (draggingRef_ >= 0) {
         if (io.MouseDown[0] && draggingRef_ < (int)s.refLines.size())
-            s.refLines[draggingRef_].nits = std::clamp(ScreenYToNits(io.MousePos.y, f, s), 0.0, 10000.0);
+            s.refLines[draggingRef_].nits = std::clamp(ScreenYToNits(io.MousePos.y + dragOffsetY_, f, s), 0.0, 10000.0);
         else draggingRef_ = -1;
     }
 
     // Nit value of the axis position under the cursor, attached to the cursor.
-    if (s.showCursorNits && hovered && ImGui::IsWindowHovered()) {
-        char lab[32];
+    // (not while on a reference line: its own tag is the value that matters)
+    if (s.showCursorNits && f.graphHovered && !refHot) {
+        char lab[40];
         FormatNits(std::clamp(ScreenYToNits(io.MousePos.y, f, s), 0.0, 10000.0), lab, sizeof(lab));
+        strcat_s(lab, " nits");
         ImVec2 ts = ImGui::CalcTextSize(lab);
-        ImVec2 tp(io.MousePos.x + 14.0f * u, io.MousePos.y - ts.y * 0.5f);
-        if (tp.x + ts.x > right) tp.x = io.MousePos.x - ts.x - 10.0f * u;
-        tp.y = std::clamp(tp.y, top, bot - ts.y);
-        dl->AddText(ImVec2(tp.x + 1, tp.y + 1), IM_COL32(0, 0, 0, 200), lab);
-        dl->AddText(tp, IM_COL32(235, 235, 235, 230), lab);
+        ImVec2 tp(io.MousePos.x + 16.0f * u, io.MousePos.y - ts.y * 0.5f);
+        if (tp.x + ts.x > right - 6.0f * u) tp.x = io.MousePos.x - ts.x - 14.0f * u;
+        tp.y = std::clamp(tp.y, top, std::max(top, bot - ts.y));
+        DrawPlotTag(dl, tp, IM_COL32(240, 240, 240, 255), lab);
     }
 
     // Hover probe circles.
@@ -375,17 +423,17 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         float px = left + (float)((f.probeU - f.panX) * f.zoom * graphW);
         if (px >= left - 2 && px <= right + 2) {
             dl->PushClipRect(f.graphP0, f.graphP1, true);
-            float cr = s.hoverCircleRadius;
+            float cr = f.probeRadius;
             if (curMode_ == 0) {
                 double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
                 float y = NitsToScreenY(std::max(0.0, lum) * 80.0, f, s);
-                dl->AddCircle(ImVec2(px, y), cr, IM_COL32(255, 255, 255, 255), 0, 1.6f);
+                DrawProbeRing(dl, ImVec2(px, y), cr, IM_COL32(255, 255, 255, 255));
             } else {
                 const ImU32 cc[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(80, 255, 80, 255), IM_COL32(110, 150, 255, 255) };
                 for (int ch = 0; ch < 3; ++ch) {
                     if (!s.channelEnabled[ch]) continue;
                     float y = NitsToScreenY(std::max(0.0f, f.probeRGB[ch]) * 80.0, f, s);
-                    dl->AddCircle(ImVec2(px, y), cr, cc[ch], 0, 1.6f);
+                    DrawProbeRing(dl, ImVec2(px, y), cr, cc[ch]);
                 }
             }
             dl->PopClipRect();
@@ -395,105 +443,108 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
 
 void WaveformScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    ImGui::RadioButton("Luminance", &s.waveMode, 0);
-    UiReset(s.waveMode, UiDefaults().waveMode);
-    UiTip("One trace of overall brightness (luminance) per column."); ImGui::SameLine();
-    ImGui::RadioButton("RGB", &s.waveMode, 1);
-    UiReset(s.waveMode, UiDefaults().waveMode);
-    UiTip("Separate red, green and blue traces, overlaid; toggle channels with the "
-          "squares below.");
+    static const char* kModes[] = { "Luminance", "RGB" };
+    static const char* kModeTips[] = {
+        "One trace of overall brightness (luminance) per column.",
+        "Separate red, green and blue traces, overlaid; toggle channels with the "
+        "chips below." };
+    ui::SegmentedRow("Mode", &s.waveMode, kModes, 2, kModeTips);
+    UiResetRow(s.waveMode, UiDefaults().waveMode);
 
     if (s.waveMode == 1) {
-        // DaVinci-style R G B toggle squares.
-        const char* names[3] = { "R", "G", "B" };
-        const ImVec4 onCol[3] = { {0.9f,0.2f,0.2f,1}, {0.2f,0.85f,0.2f,1}, {0.3f,0.5f,1.0f,1} };
+        // DaVinci-style R G B channel toggles.
+        static const char* kNames[3] = { "R", "G", "B" };
+        static const ImU32 kOn[3] = { IM_COL32(230, 51, 51, 255), IM_COL32(51, 217, 51, 255), IM_COL32(77, 128, 255, 255) };
+        ui::BeginRow("Channels");
+        ui::AlignRowRight(ui::ChipWidth("R") + ui::ChipWidth("G") + ui::ChipWidth("B") + 12.0f * u);
         for (int i = 0; i < 3; ++i) {
-            ImGui::PushID(i);
-            ImVec4 c = s.channelEnabled[i] ? onCol[i] : ImVec4(0.2f, 0.2f, 0.2f, 1);
-            ImGui::PushStyleColor(ImGuiCol_Button, c);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, c);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, c);
-            if (ImGui::Button(names[i], ImVec2(26 * u, 26 * u))) s.channelEnabled[i] = !s.channelEnabled[i];
+            if (i > 0) ImGui::SameLine(0.0f, 6.0f * u);
+            if (ui::Chip(kNames[i], s.channelEnabled[i], kOn[i])) s.channelEnabled[i] = !s.channelEnabled[i];
             UiReset(s.channelEnabled[i], true);
-            ImGui::PopStyleColor(3); ImGui::PopID();
-            if (i < 2) ImGui::SameLine();
         }
+        ui::EndRow();
     }
 
-    ImGui::Checkbox("Colorize", &s.waveColorize);
-    UiReset(s.waveColorize, UiDefaults().waveColorize);
+    ui::ToggleRow("Colorize", &s.waveColorize);
+    UiResetRow(s.waveColorize, UiDefaults().waveColorize);
     UiTip("Tint the trace with the source pixels' actual colors instead of drawing "
           "it monochrome.");
-    ImGui::Checkbox("Extents", &s.waveExtents);
-    UiReset(s.waveExtents, UiDefaults().waveExtents);
+    ui::GainRow("Brightness", &s.gain, 0.001f, 0.5f);
+    UiResetRow(s.gain, UiDefaults().gain);
+    UiTip("How much each pixel hit brightens the trace (log scale). Raise it for "
+          "small or dark sources, lower it for busy full-screen content.");
+    ui::ToggleRow("Extents", &s.waveExtents);
+    UiResetRow(s.waveExtents, UiDefaults().waveExtents);
     UiTip("Always show each column's true minimum and maximum, even where the main "
           "trace is too faint to see - as colored points or a thin envelope line.");
     if (s.waveExtents) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(150 * u);
-        const char* styles[] = { "Colored points", "White envelope line" };
-        ImGui::Combo("##extstyle", &s.waveExtentsStyle, styles, 2);
-        UiReset(s.waveExtentsStyle, UiDefaults().waveExtentsStyle);
+        ui::BeginSub();
+        static const char* kStyles[] = { "Colored points", "White envelope line" };
+        ui::ComboRow("Style", &s.waveExtentsStyle, kStyles, 2);
+        UiResetRow(s.waveExtentsStyle, UiDefaults().waveExtentsStyle);
         // At per-pixel quality the extents trace already samples every source
         // column, so supersampling would be a no-op — hide the toggle.
         if (!s.perPixelQuality()) {
-            ImGui::Checkbox("Supersample extents", &s.waveExtentsSupersample);
-            UiReset(s.waveExtentsSupersample, UiDefaults().waveExtentsSupersample);
+            ui::ToggleRow("Supersample", &s.waveExtentsSupersample);
+            UiResetRow(s.waveExtentsSupersample, UiDefaults().waveExtentsSupersample);
             UiTip("Read every source pixel for the extents even when Quality samples "
                   "a coarser grid, so single-pixel peaks can't slip through.");
         }
-        ImGui::SetNextItemWidth(150 * u);
-        ImGui::SliderFloat("Extents opacity", &s.waveExtentsOpacity, 0.0f, 1.0f, "%.2f");
-        UiReset(s.waveExtentsOpacity, UiDefaults().waveExtentsOpacity);
+        ui::PercentRow("Opacity##ext", &s.waveExtentsOpacity);
+        UiResetRow(s.waveExtentsOpacity, UiDefaults().waveExtentsOpacity);
+        ui::EndSub();
     }
-    ImGui::SliderFloat("Brightness", &s.gain, 0.001f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
-    UiReset(s.gain, UiDefaults().gain);
-    UiTip("How much each pixel hit brightens the trace (log scale). Raise it for "
-          "small or dark sources, lower it for busy full-screen content.");
-    ImGui::Checkbox("Zoom Y to SDR white", &s.sdrWhiteZoom);
-    UiReset(s.sdrWhiteZoom, UiDefaults().sdrWhiteZoom);
+    ui::ToggleRow("Zoom to SDR white", &s.sdrWhiteZoom);
+    UiResetRow(s.sdrWhiteZoom, UiDefaults().sdrWhiteZoom);
     UiTip("Rescale the vertical axis so its top is the current Windows SDR-white "
           "level instead of 10,000 nits - an SDR-range view of the signal.");
-    ImGui::Checkbox("Low pass filter", &s.lowPass);
-    UiReset(s.lowPass, UiDefaults().lowPass);
+    ui::ToggleRow("Low-pass filter", &s.lowPass);
+    UiResetRow(s.lowPass, UiDefaults().lowPass);
     UiTip("Smooth the trace across neighboring columns (Resolve-style low pass): "
           "exposure bands become easier to read, single-column spikes fade.");
     if (s.lowPass) {
-        ImGui::SameLine(); ImGui::SetNextItemWidth(120 * u);
-        ImGui::SliderFloat("Strength##lpa", &s.lowPassAmount, 0.0f, 1.0f, "%.2f");
-        UiReset(s.lowPassAmount, UiDefaults().lowPassAmount);
+        ui::BeginSub();
+        ui::PercentRow("Strength", &s.lowPassAmount);
+        UiResetRow(s.lowPassAmount, UiDefaults().lowPassAmount);
+        ui::EndSub();
     }
 
-    // Reference lines: custom count, log drag (shift = 10x finer), thickness.
-    ImGui::SeparatorText("Reference lines");
-    ImGui::SetNextItemWidth(120 * u);
-    ImGui::SliderFloat("Thickness", &s.refLineThickness, 1.0f, 6.0f, "%.1f px");
-    UiReset(s.refLineThickness, UiDefaults().refLineThickness);
-    ImGui::SetNextItemWidth(120 * u);
-    ImGui::SliderFloat("Opacity##ref", &s.refLineOpacity, 0.0f, 1.0f, "%.2f");
-    UiReset(s.refLineOpacity, UiDefaults().refLineOpacity);
+    // Reference lines: custom count, log drag (shift = finer), thickness.
+    ui::Section("Reference lines");
+    // One row per line: its level (an editable field), on/off, remove.
     ImGuiIO& io = ImGui::GetIO();
     const Settings& defaults = UiDefaults();
+    const float rowRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float delW = ImGui::GetFrameHeight(), switchW = 30.0f * u;
     for (size_t i = 0; i < s.refLines.size(); ++i) {
         ImGui::PushID((int)i + 500);
         const RefLine defaultRef = i < defaults.refLines.size() ? defaults.refLines[i] : RefLine{};
-        ImGui::Checkbox("##en", &s.refLines[i].enabled);
-        UiReset(s.refLines[i].enabled, defaultRef.enabled);
-        UiTip("Show this reference line on the waveform.");
-        ImGui::SameLine();
         float v = (float)s.refLines[i].nits;
-        float speed = io.KeyShift ? 0.02f : 0.5f; // hold Shift for 10x-finer control
-        ImGui::SetNextItemWidth(150 * u);
-        if (ImGui::DragFloat("nits", &v, speed, 0.0f, 10000.0f, "%.2f", ImGuiSliderFlags_Logarithmic))
+        float speed = io.KeyShift ? 0.02f : 0.5f; // hold Shift for finer control
+        ImGui::SetNextItemWidth(rowRight - ImGui::GetCursorScreenPos().x - delW - switchW - 30.0f * u);
+        // Whole levels read as "500 nits"; in-between ones keep two decimals.
+        const char* fmt = (v == floorf(v)) ? "%.0f nits" : "%.2f nits";
+        if (ui::DragField("##nits", &v, speed, 0.0f, 10000.0f, "%.2f nits", ImGuiSliderFlags_Logarithmic, fmt))
             s.refLines[i].nits = std::clamp((double)v, 0.0, 10000.0);
         UiReset(s.refLines[i].nits, defaultRef.nits);
-        UiTip("The line's nit level. Drag here (hold Shift for 10x finer steps) or "
-              "drag the line itself on the waveform.");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("x")) { s.refLines.erase(s.refLines.begin() + i); ImGui::PopID(); break; }
+        UiTip("The line's nit level. Drag here (hold Shift for finer steps), "
+              "ctrl-click to type, or drag the line itself on the waveform.");
+        ImGui::SameLine(0.0f, 16.0f * u);
+        ui::Toggle("##en", &s.refLines[i].enabled);
+        UiReset(s.refLines[i].enabled, defaultRef.enabled);
+        UiTip("Show this reference line on the waveform.");
+        ImGui::SameLine(0.0f, 14.0f * u);
+        const bool remove = ui::ToolButton("##del", ui::Icon::Close, true, nullptr, false, ImVec2(delW, delW), ui::col::TextFaint);
+        UiTip("Remove this reference line.");
         ImGui::PopID();
+        if (remove) { s.refLines.erase(s.refLines.begin() + i); break; }
     }
-    if (ImGui::SmallButton("+ Add reference line")) s.refLines.push_back({ 100.0, true });
+    if (ui::Button("Add reference line", ImVec2(-FLT_MIN, 0.0f))) s.refLines.push_back({ 100.0, true });
+    ImGui::Dummy(ImVec2(0.0f, 2.0f * u));
+    ui::SliderRow("Line thickness", &s.refLineThickness, 1.0f, 6.0f, "%.1f px");
+    UiResetRow(s.refLineThickness, UiDefaults().refLineThickness);
+    ui::PercentRow("Line opacity", &s.refLineOpacity);
+    UiResetRow(s.refLineOpacity, UiDefaults().refLineOpacity);
 }
 
 void WaveformScope::Shutdown() {

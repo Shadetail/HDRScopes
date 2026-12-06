@@ -2,7 +2,7 @@
 #include "util/ShaderCompiler.h"
 #include "util/PQ.h"
 #include "util/Format.h"
-#include "util/UiReset.h"
+#include "util/UiKit.h"
 #include <algorithm>
 #include <cmath>
 
@@ -127,55 +127,88 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
     const float u = UiScale();
     const ImVec4 gc(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity);
     const ImU32 colMajor = ImGui::GetColorU32(gc);
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.8f, s.graticuleOpacity)));
     auto inX = [&](float x) { return x >= left - 0.5f && x <= right + 0.5f; };
 
     dl->PushClipRect(f.graphP0, f.graphP1, true);
     const double decades[] = { 1, 10, 100, 1000, 10000 };
     for (double dec : decades) {
         float x = NitsToScreenX(dec, f, s);
-        if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), colMajor, 1.0f);
-        if (dec < 10000.0) for (int m = 2; m <= 9; ++m) {
-            double n = dec * m; if (n > 10000.0) break;
-            float mx = NitsToScreenX(n, f, s);
-            if (inX(mx)) dl->AddLine(ImVec2(mx, bot - 12.0f * u), ImVec2(mx, bot), colMajor, 1.0f);
-        }
+        // Lighter than the axis ticks: these cross the filled rows.
+        if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f)), 1.0f);
     }
     dl->PopClipRect();
+    // Minor ticks hang below the axis, in the label margin, so they read as
+    // one continuous scale instead of showing only where no data covers them.
+    const ImU32 colMinor = ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f));
+    for (double dec : decades) {
+        float x = NitsToScreenX(dec, f, s);
+        if (inX(x)) dl->AddLine(ImVec2(x, bot), ImVec2(x, bot + 6.0f * u), colMajor, 1.0f);
+        if (dec >= 10000.0) break;
+        for (int m = 2; m <= 9; ++m) {
+            float mx = NitsToScreenX(dec * m, f, s);
+            if (inX(mx)) dl->AddLine(ImVec2(mx, bot), ImVec2(mx, bot + (m == 5 ? 5.0f : 3.0f) * u), colMinor, 1.0f);
+        }
+    }
     for (double dec : decades) {
         float x = NitsToScreenX(dec, f, s); if (!inX(x)) continue;
         char lab[16];
         if (dec >= 1000.0) snprintf(lab, sizeof(lab), "%gk", dec / 1000.0); else snprintf(lab, sizeof(lab), "%g", dec);
         ImVec2 ts = ImGui::CalcTextSize(lab);
-        dl->AddText(ImVec2(x - ts.x * 0.5f, bot + 4.0f * u), colText, lab);
+        dl->AddText(ImVec2(x - ts.x * 0.5f, bot + 8.0f * u), colText, lab);
+    }
+    // Axis unit, at the start of the label row.
+    {
+        const ImVec2 ts = ImGui::CalcTextSize("nits");
+        dl->AddText(ImVec2(left - 8.0f * u - ts.x, bot + 8.0f * u), ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, gc.w * 0.6f)), "nits");
+    }
+
+    // Row labels in the left gutter (the rows are told apart by more than
+    // their fill color).
+    if (s.histoMode != 1) {
+        static const char* kRows[4] = { "L", "R", "G", "B" };
+        const ImU32 kRowCols[4] = { colText, IM_COL32(255, 120, 120, 235), IM_COL32(120, 245, 120, 235), IM_COL32(140, 175, 255, 235) };
+        const int rows = s.histoMode == 0 ? 4 : 1;
+        for (int i = 0; i < rows; ++i) {
+            const ImVec2 ts = ImGui::CalcTextSize(kRows[i]);
+            const float cy = top + (bot - top) * ((float)i + 0.5f) / (float)rows;
+            dl->AddText(ImVec2(left - 12.0f * u - ts.x, cy - ts.y * 0.5f), kRowCols[i], kRows[i]);
+        }
     }
 
     // Nit value of the axis position under the cursor, attached to the cursor.
     ImGuiIO& io = ImGui::GetIO();
-    if (s.showCursorNits && ImGui::IsMouseHoveringRect(f.graphP0, f.graphP1) && ImGui::IsWindowHovered()) {
-        char lab[32];
+    if (s.showCursorNits && f.graphHovered) {
+        char lab[40];
         FormatNits(std::clamp(ScreenXToNits(io.MousePos.x, f, s), 0.0, 10000.0), lab, sizeof(lab));
+        strcat_s(lab, " nits");
         ImVec2 ts = ImGui::CalcTextSize(lab);
-        ImVec2 tp(io.MousePos.x + 14.0f * u, io.MousePos.y - ts.y * 0.5f);
-        if (tp.x + ts.x > right) tp.x = io.MousePos.x - ts.x - 10.0f * u;
-        tp.y = std::clamp(tp.y, top, bot - ts.y);
-        dl->AddText(ImVec2(tp.x + 1, tp.y + 1), IM_COL32(0, 0, 0, 200), lab);
-        dl->AddText(tp, IM_COL32(235, 235, 235, 230), lab);
+        ImVec2 tp(io.MousePos.x + 16.0f * u, io.MousePos.y - ts.y * 0.5f);
+        if (tp.x + ts.x > right - 6.0f * u) tp.x = io.MousePos.x - ts.x - 14.0f * u;
+        tp.y = std::clamp(tp.y, top, std::max(top, bot - ts.y));
+        DrawPlotTag(dl, tp, IM_COL32(240, 240, 240, 255), lab);
     }
 
-    // Hover probe: vertical markers at the hovered pixel's nit value(s).
+    // Hover probe: vertical markers at the hovered pixel's nit value(s). In
+    // the stacked LRGB view each marker stays in its own row (luminance in
+    // the L row); the overlay view draws the three channels across the band.
     if (s.showHoverProbe && f.probeValid) {
         dl->PushClipRect(f.graphP0, f.graphP1, true);
+        const double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
+        const ImU32 cc[4] = { IM_COL32(255, 255, 255, 220), IM_COL32(255, 80, 80, 230), IM_COL32(80, 255, 80, 230), IM_COL32(110, 150, 255, 230) };
+        const double nits[4] = { std::max(0.0, lum) * 80.0, std::max(0.0f, f.probeRGB[0]) * 80.0,
+                                 std::max(0.0f, f.probeRGB[1]) * 80.0, std::max(0.0f, f.probeRGB[2]) * 80.0 };
+        auto mark = [&](int k, float y0, float y1) {
+            float x = NitsToScreenX(nits[k], f, s);
+            if (inX(x)) dl->AddLine(ImVec2(x, y0), ImVec2(x, y1), cc[k], 1.4f);
+        };
         if (s.histoMode == 2) {
-            double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
-            float x = NitsToScreenX(std::max(0.0, lum) * 80.0, f, s);
-            if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), IM_COL32(255, 255, 255, 220), 1.2f);
+            mark(0, top, bot);
+        } else if (s.histoMode == 0) {
+            const float rowH = (bot - top) / 4.0f;
+            for (int k = 0; k < 4; ++k) mark(k, top + rowH * k, top + rowH * (k + 1));
         } else {
-            const ImU32 cc[3] = { IM_COL32(255, 80, 80, 230), IM_COL32(80, 255, 80, 230), IM_COL32(110, 150, 255, 230) };
-            for (int ch = 0; ch < 3; ++ch) {
-                float x = NitsToScreenX(std::max(0.0f, f.probeRGB[ch]) * 80.0, f, s);
-                if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), cc[ch], 1.2f);
-            }
+            for (int k = 1; k < 4; ++k) mark(k, top, bot);
         }
         dl->PopClipRect();
     }
@@ -183,42 +216,35 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
 
 void HistogramScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    const char* modes[] = { "LRGB rows", "Overlay RGB", "Luma" };
-    ImGui::SetNextItemWidth(160 * u); ImGui::Combo("Mode", &s.histoMode, modes, 3);
-    UiReset(s.histoMode, UiDefaults().histoMode);
-    UiTip("LRGB rows: four stacked bands (luma, R, G, B). Overlay RGB: the channels "
+    static const char* kModes[] = { "LRGB rows", "Overlay", "Luma" };
+    ui::SegmentedRow("Mode", &s.histoMode, kModes, 3);
+    UiResetRow(s.histoMode, UiDefaults().histoMode);
+    UiTip("LRGB rows: four stacked bands (luma, R, G, B). Overlay: the RGB channels "
           "drawn over each other in one band. Luma: a single luminance band.");
+    // Channels and Colorize only affect the overlay renderer; hide them in
+    // the other modes.
     if (s.histoMode == 1) {
-        const char* names[3] = { "R", "G", "B" };
-        const ImVec4 onCol[3] = { {0.9f,0.2f,0.2f,1}, {0.2f,0.85f,0.2f,1}, {0.3f,0.5f,1.0f,1} };
+        static const char* kNames[3] = { "R", "G", "B" };
+        static const ImU32 kOn[3] = { IM_COL32(230, 51, 51, 255), IM_COL32(51, 217, 51, 255), IM_COL32(77, 128, 255, 255) };
+        ui::BeginRow("Channels");
+        ui::AlignRowRight(ui::ChipWidth("R") + ui::ChipWidth("G") + ui::ChipWidth("B") + 12.0f * u);
         for (int i = 0; i < 3; ++i) {
-            ImGui::PushID(i + 100);
-            ImVec4 c = s.histoChannelEnabled[i] ? onCol[i] : ImVec4(0.2f, 0.2f, 0.2f, 1);
-            ImGui::PushStyleColor(ImGuiCol_Button, c); ImGui::PushStyleColor(ImGuiCol_ButtonHovered, c); ImGui::PushStyleColor(ImGuiCol_ButtonActive, c);
-            if (ImGui::Button(names[i], ImVec2(26 * u, 26 * u))) s.histoChannelEnabled[i] = !s.histoChannelEnabled[i];
+            if (i > 0) ImGui::SameLine(0.0f, 6.0f * u);
+            if (ui::Chip(kNames[i], s.histoChannelEnabled[i], kOn[i])) s.histoChannelEnabled[i] = !s.histoChannelEnabled[i];
             UiReset(s.histoChannelEnabled[i], true);
-            ImGui::PopStyleColor(3); ImGui::PopID(); if (i < 2) ImGui::SameLine();
         }
-    }
-    // Colorize only affects the overlay renderer; hide it in the other modes.
-    if (s.histoMode == 1) {
-        ImGui::Checkbox("Colorize", &s.histoColorize);
-        UiReset(s.histoColorize, UiDefaults().histoColorize);
+        ui::EndRow();
+        ui::ToggleRow("Colorize", &s.histoColorize);
+        UiResetRow(s.histoColorize, UiDefaults().histoColorize);
         UiTip("Draw each overlaid channel in its own color instead of monochrome.");
     }
     // Friendly 0..100 brightness, log-mapped to gain (wide range, low default).
-    const float gmin = 2e-6f, gmax = 1e-3f;
-    float lg = std::log10(gmin), hg = std::log10(gmax);
-    float t = (std::log10(std::clamp(s.histoGain, gmin, gmax)) - lg) / (hg - lg);
-    int bri = (int)(t * 100.0f + 0.5f);
-    ImGui::SetNextItemWidth(180 * u);
-    if (ImGui::SliderInt("Brightness", &bri, 0, 100))
-        s.histoGain = std::pow(10.0f, lg + (bri / 100.0f) * (hg - lg));
-    UiReset(s.histoGain, UiDefaults().histoGain);
+    ui::GainRow("Brightness", &s.histoGain, 2e-6f, 1e-3f);
+    UiResetRow(s.histoGain, UiDefaults().histoGain);
     UiTip("How strongly pixel counts light up the plot (log scale). Raise it to see "
           "rare values, lower it if common values bloom.");
-    ImGui::Checkbox("Zoom to SDR white", &s.histoSdrWhiteZoom);
-    UiReset(s.histoSdrWhiteZoom, UiDefaults().histoSdrWhiteZoom);
+    ui::ToggleRow("Zoom to SDR white", &s.histoSdrWhiteZoom);
+    UiResetRow(s.histoSdrWhiteZoom, UiDefaults().histoSdrWhiteZoom);
     UiTip("Rescale the nit axis so it ends at the current Windows SDR-white level "
           "instead of 10,000 nits - an SDR-range view of the signal.");
 }

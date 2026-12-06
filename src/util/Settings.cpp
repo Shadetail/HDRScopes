@@ -168,7 +168,8 @@ void Settings::Load() {
     outputIndex = kv.geti("outputIndex", outputIndex);
     regionMode = kv.geti("regionMode", regionMode);
     for (int i = 0; i < 4; ++i) { char k[32]; snprintf(k, 32, "dragRect%d", i); dragRect[i] = kv.geti(k, dragRect[i]); }
-    layout = (LayoutMode)kv.geti("layout", (int)layout);
+    const int panels = kv.geti("layout", (int)layout);
+    if (panels == 1 || panels == 2 || panels == 4) layout = (LayoutMode)panels;
     layoutStacked = kv.getb("layoutStacked", layoutStacked);
     for (int i = 0; i < 4; ++i) { char k[32]; snprintf(k, 32, "panelScope%d", i); panelScope[i] = (ScopeType)kv.geti(k, (int)panelScope[i]); }
     // Continuous quality replaced the old Low..PerPixel enum; migrate roughly.
@@ -239,7 +240,7 @@ void Settings::Load() {
     cieShowRec2020 = kv.getb("cieShowRec2020", cieShowRec2020);
     cieShowP3 = kv.getb("cieShowP3", cieShowP3);
     cieShowRec709 = kv.getb("cieShowRec709", cieShowRec709);
-    chromaDotRadius = kv.geti("chromaDotRadius", chromaDotRadius);
+    chromaDotRadius = std::clamp(kv.geti("chromaDotRadius", chromaDotRadius), 0, 6);
     cieColorize = kv.getb("cieColorize", oldColorize);
     cieExtents = kv.getb("cieExtents", oldExtents);
     cieExtentsOpacity = kv.getf("cieExtentsOpacity", oldExtOp);

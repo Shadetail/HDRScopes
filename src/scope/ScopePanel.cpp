@@ -14,8 +14,7 @@ void ScopePanel::EnsureScope(ScopeType want) {
 
 void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
                       const ScopeInput& input, Settings& s, float sdrWhiteNits,
-                      const ScopeFrame& probe, float uiBrightness) {
-    EnsureScope(s.panelScope[index]);
+                      const ScopeFrame& probe, float uiBrightness, bool overControls, float controlsAlpha) {
     if (!scope_) return;
     if (!input.srcSRV || input.srcW == 0 || input.srcH == 0 || input.cropW <= 0 || input.cropH <= 0) return;
 
@@ -49,12 +48,18 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
 
     ScopeFrame f;
     f.graphP0 = g0; f.graphP1 = g1;
+    f.graphHovered = !overControls && ImGui::IsMouseHoveringRect(g0, g1) && ImGui::IsWindowHovered();
     f.zoom = std::max(1.0f, s.zoom[index]);
     f.panX = s.panX[index]; f.panY = s.panY[index];
     f.sdrWhiteNits = sdrWhiteNits;
     f.probeValid = probe.probeValid;
     f.probeRGB[0] = probe.probeRGB[0]; f.probeRGB[1] = probe.probeRGB[1]; f.probeRGB[2] = probe.probeRGB[2];
     f.probeU = probe.probeU; f.probeV = probe.probeV;
+    // The marker size setting is the size in a roomy panel; small panels
+    // (quad layout, small windows) shrink it so it doesn't swamp the plot.
+    // The setting is in 1x pixels, like every other size in the UI.
+    f.probeRadius = s.hoverCircleRadius * mu * std::clamp(std::min(gw, gh) / (800.0f * mu), 0.45f, 1.0f);
+    f.controlsAlpha = controlsAlpha;
 
     scope_->Render(pw, ph, f, s);
 
@@ -67,13 +72,14 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
 
     // Overlay (graticule, labels, probe, interaction).
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(ui::Font(UiFont::SmallBold));  // axis labels and plot annotations
     scope_->DrawOverlay(dl, f, s);
+    ImGui::PopFont();
 
     // Input: zoom-to-mouse + middle-drag pan over the graph. Require the host
-    // window to be the hovered one so the controls popup doesn't pass through.
+    // window to be the hovered one so the settings sidebar and menus don't pass through.
     ImGuiIO& io = ImGui::GetIO();
-    bool hov = ImGui::IsMouseHoveringRect(g0, g1) && ImGui::IsWindowHovered();
-    if (hov && io.MouseWheel != 0.0f) {
+    if (f.graphHovered && io.MouseWheel != 0.0f) {
         float z0 = std::max(1.0f, s.zoom[index]);
         float z1 = std::clamp(z0 * std::exp(io.MouseWheel * 0.15f), 1.0f, 64.0f);
         float s0 = 1.0f / z0, s1 = 1.0f / z1;
@@ -83,7 +89,7 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
         s.panY[index] += cuy * (s0 - s1);
         s.zoom[index] = z1;
     }
-    if (hov && io.MouseDown[2]) {
+    if (f.graphHovered && io.MouseDown[2]) {
         float sc = 1.0f / std::max(1.0f, s.zoom[index]);
         s.panX[index] -= io.MouseDelta.x / gw * sc;
         s.panY[index] -= io.MouseDelta.y / gh * sc;

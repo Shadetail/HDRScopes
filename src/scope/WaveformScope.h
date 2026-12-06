@@ -59,5 +59,6 @@ private:
     std::vector<uint32_t> extData_; // extCols_ * 2 * channels_
     bool extReadbackValid_ = false;
 
+    float dragOffsetY_ = 0.0f;
     int  draggingRef_ = -1;
 };

@@ -1,5 +1,6 @@
 #include "capture/RegionPicker.h"
 #include "util/UiFonts.h"
+#include "util/UiTheme.h"
 
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
@@ -213,11 +214,19 @@ static bool FreezeFrame(Gfx& g, ID3D11ShaderResourceView* srv, int w, int h) {
 
 static ImU32 Gray(float v) { return ImGui::GetColorU32(ImVec4(v, v, v, 1.0f)); }
 
-// Text on an opaque black plate (0 nits on HDR, so it reads over anything).
-static void PlateText(ImDrawList* dl, ImVec2 p, float pad, ImU32 col, const char* txt) {
-    ImVec2 ts = ImGui::CalcTextSize(txt);
-    dl->AddRectFilled(ImVec2(p.x - pad, p.y - pad), ImVec2(p.x + ts.x + pad, p.y + ts.y + pad), IM_COL32(0, 0, 0, 255));
-    dl->AddText(p, col, txt);
+// Text on an opaque black plate (0 nits on HDR, so it reads over anything),
+// styled like the app's floating chrome. p is the text's top-left.
+static void PlateText(ImDrawList* dl, ImVec2 p, float scale, ImU32 col, const char* txt) {
+    const float padX = 10.0f * scale, padY = 6.0f * scale, r = 7.0f * scale;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float wrapW = std::max(1.0f, screen.x - 2.0f * padX);
+    const ImVec2 ts = ImGui::CalcTextSize(txt, nullptr, false, wrapW);
+    p.x = std::clamp(p.x, padX, std::max(padX, screen.x - ts.x - padX));
+    p.y = std::clamp(p.y, padY, std::max(padY, screen.y - ts.y - padY));
+    const ImVec2 a(p.x - padX, p.y - padY), b(p.x + ts.x + padX, p.y + ts.y + padY);
+    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255), r);
+    dl->AddRect(a, b, ui::U(ui::col::Border), r);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p, col, txt, nullptr, wrapW);
 }
 
 // ImGui blends SRC_ALPHA / INV_SRC_ALPHA, but a duplicated desktop frame does
@@ -249,17 +258,21 @@ static void DrawFrame(const PickState& s, ID3D11DeviceContext* ctx, ID3D11Shader
     }
 
     if (haveSel) {
-        dl->AddRect(a, b, IM_COL32(80, 200, 255, 255), 0.0f, 0, 2.0f * scale);
+        // White outline with a dark rim, so it shows on any content.
+        dl->AddRect(ImVec2(a.x - scale, a.y - scale), ImVec2(b.x + scale, b.y + scale), IM_COL32(0, 0, 0, 160), 0.0f, 0, 3.0f * scale);
+        dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.5f * scale);
         char txt[80];
-        snprintf(txt, sizeof(txt), "%d x %d  @ (%ld, %ld)", sw, sh, sel.left + s.output.left, sel.top + s.output.top);
-        const float pad = 3.0f * scale, lineH = ImGui::GetTextLineHeight();
+        snprintf(txt, sizeof(txt), "%d \xC3\x97 %d   at %ld, %ld", sw, sh, sel.left + s.output.left, sel.top + s.output.top);
+        const float lineH = ImGui::GetTextLineHeight();
         // Above the selection when there's room, else just below it.
-        float ty = (a.y > lineH + 8.0f * scale) ? a.y - lineH - 6.0f * scale : b.y + 4.0f * scale + pad;
-        PlateText(dl, ImVec2(a.x + 2.0f * scale + pad, ty), pad, IM_COL32(255, 255, 255, 255), txt);
+        float ty = (a.y > lineH + 24.0f * scale) ? a.y - lineH - 14.0f * scale : b.y + 14.0f * scale;
+        PlateText(dl, ImVec2(a.x + 10.0f * scale, ty), scale, IM_COL32(255, 255, 255, 255), txt);
     }
 
-    PlateText(dl, ImVec2(16.0f * scale, 16.0f * scale), 3.0f * scale, IM_COL32(230, 230, 230, 255),
-              "Drag to select region   |   release / Enter = confirm   |   Esc / right-click = cancel");
+    // Instructions, top-center.
+    const char* hint = "Drag to select a region      Release or Enter to confirm      Esc or right-click to cancel";
+    PlateText(dl, ImVec2(floorf(((float)s.w - ImGui::CalcTextSize(hint).x) * 0.5f), 28.0f * scale), scale,
+              ui::U(ui::col::Text), hint);
 }
 
 bool PickScreenRegion(const Source& src, const RECT& outputRect, RECT& out) {

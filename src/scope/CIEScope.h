@@ -6,7 +6,7 @@
 class CIEScope : public ChromaScope {
 public:
     const char* Name() const override { return "CIE Chromaticity"; }
-    Margins GetMargins(const Settings&) const override { return { 10, 10, 10, 10 }; }
+    Margins GetMargins(const Settings&) const override { return { 16, 16, 46, 16 }; }
     void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) override;
     void DrawControls(Settings&) override;
 protected:

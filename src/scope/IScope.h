@@ -19,12 +19,30 @@ struct ScopeInput {
 // Per-frame geometry + environment handed to render/overlay.
 struct ScopeFrame {
     ImVec2 graphP0{}, graphP1{};   // screen rect of the graph image (inside margins)
+    bool   graphHovered = false;    // pointer over this graph and clear of UI controls
     float  zoom = 1.0f, panX = 0.0f, panY = 0.0f; // pan in UV units
     float  sdrWhiteNits = 200.0f;
     bool   probeValid = false;      // a source pixel is under the cursor
     float  probeRGB[3] = { 0, 0, 0 }; // its sanitized scRGB value
     float  probeU = 0, probeV = 0;  // its 0..1 position within the crop region
+    float  probeRadius = 24.0f;     // marker radius (px), already fitted to the panel
+    float  controlsAlpha = 1.0f;    // floating controls' fade (View > Opacity when idle), for
+                                    // drag handles a scope draws on its own plot
 };
+
+// Hovered-pixel marker: a thin colored ring over a dark rim, so it stays
+// readable on top of bright traces without hiding the data at its center.
+inline void DrawProbeRing(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
+    dl->AddCircle(c, r, IM_COL32(0, 0, 0, 235), 0, 5.0f);
+    dl->AddCircle(c, r, col, 0, 2.0f);
+}
+
+// Small label on a dark plate, for annotations that sit on top of plot data.
+inline void DrawPlotTag(ImDrawList* dl, ImVec2 p, ImU32 col, const char* txt) {
+    const ImVec2 ts = ImGui::CalcTextSize(txt);
+    dl->AddRectFilled(ImVec2(p.x - 4.0f, p.y - 1.0f), ImVec2(p.x + ts.x + 4.0f, p.y + ts.y + 1.0f), IM_COL32(0, 0, 0, 185), 3.0f);
+    dl->AddText(p, col, txt);
+}
 
 struct Margins { float l = 0, r = 0, t = 0, b = 0; };
 

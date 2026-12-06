@@ -6,7 +6,7 @@
 class VectorScope : public ChromaScope {
 public:
     const char* Name() const override { return "Vectorscope"; }
-    Margins GetMargins(const Settings&) const override { return { 10, 10, 10, 10 }; }
+    Margins GetMargins(const Settings&) const override { return { 20, 20, 46, 20 }; }
     void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) override;
     void DrawControls(Settings&) override;
 protected:

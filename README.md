@@ -48,8 +48,8 @@ region's peaks when nothing is hovered: L is the luminance of the brightest
 pixel, while R, G and B are four independent per-channel maxima (the largest
 of the three is the MaxCLL-style figure other tools report). It can also show
 the region's average luminance — the frame's overall light level, the mean
-luminance of every pixel in the region, in nits — via Controls > Quality &
-display > "Average luminance" (off by default).
+luminance of every pixel in the region, in nits — via Settings > View >
+Readout > "Average luminance" (off by default).
 
 <p align="center">
   <img src="docs/img/quad.png" alt="4-up layout: waveform, CIE chromaticity, histogram, and vectorscope">
@@ -70,8 +70,8 @@ e.g. Program Files — settings fall back to `%LOCALAPPDATA%\HDRScopes`.)
 
 On startup the app asks github.com whether a newer release exists and shows a
 small notice if so — nothing is sent beyond the request itself, nothing is
-installed automatically, and the check can be turned off under Controls >
-Preferences.
+installed automatically, and the check can be turned off under Settings >
+App > Updates.
 
 **Requirements:** Windows 10 (1809+) or Windows 11 · any DX11-capable GPU ·
 HDR or SDR output. SDR signals (an SDR desktop, or SDR content on an HDR
@@ -84,20 +84,25 @@ need that.
 
 ## Usage
 
-<img align="right" width="260" src="docs/img/controls.png" alt="Controls popup">
+<img align="right" width="260" src="docs/img/controls.png" alt="Settings sidebar">
 
-- **Controls** (top-right button) opens the settings popup: capture source
-  (monitor / window / dragged screen region — the drag picker previews the
-  frozen screen in true HDR), quality, and per-panel scope options. Rest the
-  mouse on any control for an explanation (tooltips can be turned off under
-  Preferences); right-click any control to reset just it.
-- **Layouts** — the `1 / 2 / 4` buttons switch layout presets; each panel has
-  a scope picker. Right-click `2` or `4` (or toggle Controls > Layout > "Stack
-  panels vertically") to flip the multi-panel layouts between side-by-side and
-  stacked top-to-bottom — for a portrait monitor; in the stacked 4-panel grid,
-  panel 2 goes under panel 1.
-- **Navigate** — mouse-wheel zoom (to cursor), middle-drag pan, click the
-  top-right zoom readout to reset.
+- **Settings** (top-right toolbar) opens the settings sidebar, which docks
+  beside the scopes. Its tabs: *Source* (monitor / window / dragged screen
+  region — the drag picker previews the frozen screen in true HDR — and
+  sampling quality), *Scopes* (each panel's scope and its options), *View*
+  (layout, graticule, readout, cursor aids) and *App*. Rest the mouse on any
+  setting for an explanation (tooltips can be turned off under App);
+  right-click any setting to reset just it — a dot marks the ones you changed.
+- **Layouts** — the three layout buttons in the toolbar switch between 1, 2
+  and 4 panels. Each panel has a chip at its top-left: the scope's name opens
+  the scope picker, and the button beside it opens that scope's settings.
+  Click the active 2- or 4-panel button again, or right-click it (or toggle
+  Settings > View > "Stack vertically"), to flip the multi-panel layouts
+  between side-by-side and stacked top-to-bottom — for a portrait monitor; in
+  the stacked 4-panel grid, panel 2 goes under panel 1.
+- **Navigate** — mouse-wheel zoom (to cursor), middle-drag pan. A zoomed
+  panel shows its zoom next to its chip (click to reset that panel); the
+  toolbar's zoom button resets every panel.
 - **Reference lines** — add draggable horizontal nit markers on the waveform
   (log-scaled drag, `Shift` = finer).
 - **Quality** — presets from Low to Per-pixel trade bin-grid and sample

@@ -1,6 +1,6 @@
 #include "scope/CIEScope.h"
 #include "scope/ChromaMath.h"
-#include "util/UiReset.h"
+#include "util/UiKit.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -77,7 +77,7 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
     dl->PushClipRect(g0, g1, true);
     auto XY = [&](double x, double y) { return S(XyToPlot(x, y, r.mode, r.minX, r.maxX, r.minY, r.maxY)); };
     const ImU32 col = ImGui::GetColorU32(ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity * 0.8f));
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.8f, s.graticuleOpacity)));
 
     // Spectral locus, spline-densified (closed with the straight line of
     // purples, which is a real straight edge and must not be smoothed).
@@ -89,9 +89,10 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
 
     // Gamut triangles.
     Tri tris[3] = {
-        { {0.640,0.330},{0.300,0.600},{0.150,0.060}, IM_COL32(180,180,180,220), "Rec.709" },
-        { {0.680,0.320},{0.265,0.690},{0.150,0.060}, IM_COL32(160,200,255,220), "P3" },
-        { {0.708,0.292},{0.170,0.797},{0.131,0.046}, IM_COL32(120,255,160,220), "Rec.2020" },
+        // Three clearly different hues, so the legend can be matched by eye.
+        { {0.640,0.330},{0.300,0.600},{0.150,0.060}, IM_COL32(215,215,215,230), "Rec.709" },
+        { {0.680,0.320},{0.265,0.690},{0.150,0.060}, IM_COL32( 70,140,255,235), "P3" },
+        { {0.708,0.292},{0.170,0.797},{0.131,0.046}, IM_COL32( 40,220,120,235), "Rec.2020" },
     };
     bool show[3] = { s.cieShowRec709, s.cieShowP3, s.cieShowRec2020 };
     for (int i = 0; i < 3; ++i) {
@@ -100,7 +101,25 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         ImVec2 G = XY(tris[i].g[0], tris[i].g[1]);
         ImVec2 B = XY(tris[i].b[0], tris[i].b[1]);
         dl->AddTriangle(R, G, B, tris[i].col, 1.4f);
-        dl->AddText(ImVec2(G.x + 4, G.y - 4), tris[i].col, tris[i].name);
+    }
+    // Legend in a corner the diagram leaves empty: top-right for xy, bottom-
+    // right for u'v' (names at the triangles' corners would sit on each
+    // other's edges). Dropped when the plot is too small to spare the corner.
+    const float u = UiScale();
+    if (std::min(W, H) >= 230.0f * u && f.zoom <= 1.001f) {
+        const float lineH = ImGui::GetFontSize() + 3.0f * u, sw = 14.0f * u;
+        float maxW = 0.0f; int rows = 0;
+        for (int i = 0; i < 3; ++i) if (show[i]) { maxW = std::max(maxW, ImGui::CalcTextSize(tris[i].name).x); ++rows; }
+        const float x = g1.x - 8.0f * u - maxW;
+        // (the bottom corner keeps clear of the FPS counter in a corner panel)
+        float y = r.mode == 1 ? g0.y + 10.0f * u : g1.y - 28.0f * u - lineH * (float)rows;
+        for (int i = 0; i < 3; ++i) {
+            if (!show[i]) continue;
+            const float cy = floorf(y + ImGui::GetFontSize() * 0.5f) + 0.5f;
+            dl->AddLine(ImVec2(x - 7.0f * u - sw, cy), ImVec2(x - 7.0f * u, cy), tris[i].col, 2.0f);
+            dl->AddText(ImVec2(x, y), colText, tris[i].name);
+            y += lineH;
+        }
     }
 
     // D65 white point.
@@ -115,7 +134,7 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         double sum = X + Y + Z;
         if (sum > 1e-6) {
             ImVec2 p = XY(X / sum, Y / sum);
-            dl->AddCircle(p, s.hoverCircleRadius, IM_COL32(255, 255, 255, 255), 0, 1.6f);
+            DrawProbeRing(dl, p, f.probeRadius, IM_COL32(255, 255, 255, 255));
         }
     }
     dl->PopClipRect();
@@ -123,36 +142,44 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
 
 void CIEScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    const char* diags[] = { "xy (1931)", "u'v' (1976)" };
-    ImGui::SetNextItemWidth(150 * u); ImGui::Combo("Diagram", &s.cieDiagram, diags, 2);
-    UiReset(s.cieDiagram, UiDefaults().cieDiagram);
+    static const char* kDiagrams[] = { "xy (1931)", "u'v' (1976)" };
+    ui::SegmentedRow("Diagram", &s.cieDiagram, kDiagrams, 2);
+    UiResetRow(s.cieDiagram, UiDefaults().cieDiagram);
     UiTip("xy (1931) is the classic horseshoe diagram; u'v' (1976) spaces colors "
           "more perceptually evenly.");
-    ImGui::SliderFloat("Brightness", &s.cieGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
-    UiReset(s.cieGain, UiDefaults().cieGain);
-    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
-          "small or dark sources, lower it for busy content.");
-    ImGui::Checkbox("Colorize", &s.cieColorize);
-    UiReset(s.cieColorize, UiDefaults().cieColorize);
+    ui::BeginRow("Gamuts");
+    struct G { const char* name; bool* v; bool def; };
+    const G gamuts[3] = { { "Rec.709", &s.cieShowRec709, UiDefaults().cieShowRec709 },
+                          { "P3", &s.cieShowP3, UiDefaults().cieShowP3 },
+                          { "Rec.2020", &s.cieShowRec2020, UiDefaults().cieShowRec2020 } };
+    ui::AlignRowRight(ui::ChipWidth("Rec.709") + ui::ChipWidth("P3") + ui::ChipWidth("Rec.2020") + 12.0f * u);
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) ImGui::SameLine(0.0f, 6.0f * u);
+        if (ui::Chip(gamuts[i].name, *gamuts[i].v)) *gamuts[i].v = !*gamuts[i].v;
+        UiReset(*gamuts[i].v, gamuts[i].def);
+    }
+    ui::EndRow();
+    ui::ToggleRow("Colorize", &s.cieColorize);
+    UiResetRow(s.cieColorize, UiDefaults().cieColorize);
     UiTip("Tint the plot with the source pixels' actual colors instead of drawing "
           "it monochrome.");
-    ImGui::SliderInt("Dot size", &s.chromaDotRadius, 0, 6);
-    UiReset(s.chromaDotRadius, UiDefaults().chromaDotRadius);
+    ui::GainRow("Brightness", &s.cieGain, 0.00005f, 1.0f);
+    UiResetRow(s.cieGain, UiDefaults().cieGain);
+    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
+          "small or dark sources, lower it for busy content.");
+    // (typed values included: the radius sizes a per-pixel neighborhood search)
+    if (ui::SliderIntRow("Dot size", &s.chromaDotRadius, 0, 6)) s.chromaDotRadius = std::clamp(s.chromaDotRadius, 0, 6);
+    UiResetRow(s.chromaDotRadius, UiDefaults().chromaDotRadius);
     UiTip("Thicken each plotted point by this many pixels - makes sparse traces "
           "easier to see (shared with the vectorscope).");
-    ImGui::Checkbox("Extents (gamut outline)", &s.cieExtents);
-    UiReset(s.cieExtents, UiDefaults().cieExtents);
-    UiTip("Outline the outermost chromaticity excursions - the source's actual "
-          "gamut footprint - even where the trace is too faint to see.");
+    ui::ToggleRow("Gamut outline", &s.cieExtents);
+    UiResetRow(s.cieExtents, UiDefaults().cieExtents);
+    UiTip("Outline the outermost chromaticity excursions (the extents) - the "
+          "source's actual gamut footprint - even where the trace is too faint to see.");
     if (s.cieExtents) {
-        ImGui::SameLine(); ImGui::SetNextItemWidth(110 * u);
-        ImGui::SliderFloat("##exop", &s.cieExtentsOpacity, 0.0f, 1.0f, "opacity %.2f");
-        UiReset(s.cieExtentsOpacity, UiDefaults().cieExtentsOpacity);
+        ui::BeginSub();
+        ui::PercentRow("Opacity", &s.cieExtentsOpacity);
+        UiResetRow(s.cieExtentsOpacity, UiDefaults().cieExtentsOpacity);
+        ui::EndSub();
     }
-    ImGui::Checkbox("Rec.709", &s.cieShowRec709);
-    UiReset(s.cieShowRec709, UiDefaults().cieShowRec709); ImGui::SameLine();
-    ImGui::Checkbox("P3", &s.cieShowP3);
-    UiReset(s.cieShowP3, UiDefaults().cieShowP3); ImGui::SameLine();
-    ImGui::Checkbox("Rec.2020", &s.cieShowRec2020);
-    UiReset(s.cieShowRec2020, UiDefaults().cieShowRec2020);
 }

@@ -7,7 +7,7 @@ class HistogramScope : public IScope {
 public:
     const char* Name() const override { return "Histogram"; }
     bool Init(ID3D11Device*) override;
-    Margins GetMargins(const Settings&) const override { return { 12.0f, 14.0f, 10.0f, 22.0f }; }
+    Margins GetMargins(const Settings&) const override { return { 40.0f, 14.0f, 44.0f, 30.0f }; }
     void Compute(const ScopeInput&, const Settings&) override;
     void Render(UINT outW, UINT outH, const ScopeFrame&, const Settings&) override;
     ID3D11ShaderResourceView* Result() const override { return rtSRV_.Get(); }

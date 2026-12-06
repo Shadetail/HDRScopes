@@ -1,6 +1,6 @@
 #include "scope/VectorScope.h"
 #include "scope/ChromaMath.h"
-#include "util/UiReset.h"
+#include "util/UiKit.h"
 #include <cmath>
 
 // Rec.709 OETF (sign/range preserving) — mirrors the compute shader.
@@ -34,7 +34,8 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         return ImVec2(g0.x + (p.x - f.panX) * f.zoom * W, g0.y + (p.y - f.panY) * f.zoom * H);
     };
     const ImU32 col = ImGui::GetColorU32(ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity));
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.8f, s.graticuleOpacity)));
+    const float u = UiScale();
     dl->PushClipRect(g0, g1, true);
 
     ImVec2 c = P(ImVec2(0.5f, 0.5f));
@@ -56,19 +57,34 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         { 0, 0, 1, "B", IM_COL32(120,150,255,255) },
         { 1, 0, 1, "Mg", IM_COL32(230,120,230,255) },
     };
+    // At 1:1 several 100% targets sit exactly on the plot edge; they are drawn
+    // whole, reaching into the panel margin. Zoomed in, the plot clips them.
+    const float edge = f.zoom <= 1.001f ? 8.0f * u : 0.0f;
+    const ImVec2 t0(g0.x - edge, g0.y - edge), t1(g1.x + edge, g1.y + edge);
+    dl->PushClipRect(t0, t1, false);
     for (auto& t : prim) {
         double cb, cr; chroma::Rec709YCbCr(t.rp, t.gp, t.bp, cb, cr);
         for (double sat : { 0.75, 1.0 }) {
             ImVec2 p = P(ImVec2((float)(0.5 + cb * sat * s.vectorScale), (float)(0.5 - cr * sat * s.vectorScale)));
-            // DaVinci-style corner-bracket box.
-            float b = (sat == 0.75) ? 6.0f : 4.5f;
-            dl->AddLine(ImVec2(p.x - b, p.y - b), ImVec2(p.x - b * 0.4f, p.y - b), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x - b, p.y - b), ImVec2(p.x - b, p.y - b * 0.4f), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x + b, p.y + b), ImVec2(p.x + b * 0.4f, p.y + b), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x + b, p.y + b), ImVec2(p.x + b, p.y + b * 0.4f), t.c, 1.4f);
-            if (sat == 0.75) dl->AddText(ImVec2(p.x + 7, p.y - 7), colText, t.n);
+            // Corner-bracket target box (all four corners), the 75% one
+            // larger and named.
+            const float b = ((sat == 0.75) ? 6.0f : 4.0f) * u, k = b * 0.5f;
+            // Never half a bracket (it reads as a stray mark): a box the
+            // target clip would cut is left out.
+            if (p.x - b < t0.x || p.x + b > t1.x || p.y - b < t0.y || p.y + b > t1.y) continue;
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sy = -1; sy <= 1; sy += 2) {
+                    const ImVec2 c0(p.x + sx * b, p.y + sy * b);
+                    dl->AddLine(c0, ImVec2(c0.x - sx * k, c0.y), t.c, 1.3f);
+                    dl->AddLine(c0, ImVec2(c0.x, c0.y - sy * k), t.c, 1.3f);
+                }
+            if (sat == 0.75) {
+                const ImVec2 ts = ImGui::CalcTextSize(t.n);
+                dl->AddText(ImVec2(p.x + b + 5.0f * u, p.y - ts.y * 0.5f), colText, t.n);
+            }
         }
     }
+    dl->PopClipRect();
 
     // PQ mode: dots where 100% SDR primaries land at the current SDR-white level
     // (well inside the fixed targets — orientation aid, nonstandard).
@@ -90,60 +106,66 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
     // Hover probe point.
     if (s.showHoverProbe && f.probeValid) {
         ImVec2 p = P(ScrgbToPlot(f.probeRGB[0], f.probeRGB[1], f.probeRGB[2], f.sdrWhiteNits / 80.0, s.vectorPQ, s.vectorScale));
-        dl->AddCircle(p, s.hoverCircleRadius, IM_COL32(255, 255, 255, 255), 0, 1.6f);
+        DrawProbeRing(dl, p, f.probeRadius, IM_COL32(255, 255, 255, 255));
     }
     dl->PopClipRect();
 }
 
 void VectorScope::DrawControls(Settings& s) {
-    const float u = UiScale();
+    static const char* kEnc[] = { "Rec.709 (SDR)", "PQ (HDR)" };
     int enc = s.vectorPQ ? 1 : 0;
-    if (ImGui::Combo("Encoding", &enc, "Rec.709 (SDR)\0PQ (HDR)\0")) s.vectorPQ = (enc == 1);
-    UiReset(s.vectorPQ, UiDefaults().vectorPQ);
+    if (ui::SegmentedRow("Encoding", &enc, kEnc, 2)) s.vectorPQ = (enc == 1);
+    UiResetRow(s.vectorPQ, UiDefaults().vectorPQ);
     UiTip("How pixels are encoded before the Y'CbCr chroma plot. PQ (HDR) works in "
           "absolute nits - right for HDR signals. Rec.709 (SDR) matches a classic "
           "SDR vectorscope.");
     if (s.vectorPQ) {
-        ImGui::Checkbox("SDR primary markers", &s.vectorSdrMarkers);
-        UiReset(s.vectorSdrMarkers, UiDefaults().vectorSdrMarkers);
+        ui::BeginSub();
+        ui::ToggleRow("SDR primary markers", &s.vectorSdrMarkers);
+        UiResetRow(s.vectorSdrMarkers, UiDefaults().vectorSdrMarkers);
         UiTip("Small markers showing where fully saturated SDR primaries and "
               "secondaries land at the current SDR-white level - an orientation aid "
               "(nonstandard), well inside the fixed 75%/100% targets.");
+        ui::EndSub();
     }
-    ImGui::SliderFloat("Brightness", &s.vectorGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
-    UiReset(s.vectorGain, UiDefaults().vectorGain);
-    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
-          "small or dark sources, lower it for busy content.");
-    ImGui::SliderFloat("Scale", &s.vectorScale, 0.06f, 1.0f, "%.2f");
-    UiReset(s.vectorScale, UiDefaults().vectorScale);
-    UiTip("Magnification of the chroma plane - the trace and the graticule targets "
-          "scale together.");
-    ImGui::Checkbox("Colorize", &s.vectorColorize);
-    UiReset(s.vectorColorize, UiDefaults().vectorColorize);
+    ui::ToggleRow("Colorize", &s.vectorColorize);
+    UiResetRow(s.vectorColorize, UiDefaults().vectorColorize);
     UiTip("Tint the plot with the source pixels' actual colors instead of drawing "
           "it monochrome.");
-    ImGui::SliderInt("Dot size", &s.chromaDotRadius, 0, 6);
-    UiReset(s.chromaDotRadius, UiDefaults().chromaDotRadius);
+    ui::GainRow("Brightness", &s.vectorGain, 0.00005f, 1.0f);
+    UiResetRow(s.vectorGain, UiDefaults().vectorGain);
+    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
+          "small or dark sources, lower it for busy content.");
+    ui::SliderRow("Scale", &s.vectorScale, 0.06f, 1.0f, "%.2f");
+    UiResetRow(s.vectorScale, UiDefaults().vectorScale);
+    UiTip("Magnification of the chroma plane - the trace and the graticule targets "
+          "scale together.");
+    // (typed values included: the radius sizes a per-pixel neighborhood search)
+    if (ui::SliderIntRow("Dot size", &s.chromaDotRadius, 0, 6)) s.chromaDotRadius = std::clamp(s.chromaDotRadius, 0, 6);
+    UiResetRow(s.chromaDotRadius, UiDefaults().chromaDotRadius);
     UiTip("Thicken each plotted point by this many pixels - makes sparse traces "
           "easier to see (shared with the CIE scope).");
-    ImGui::Checkbox("Extents (gamut outline)", &s.vectorExtents);
-    UiReset(s.vectorExtents, UiDefaults().vectorExtents);
-    UiTip("Outline the outermost chroma excursions - the source's actual color "
-          "footprint - even where the trace is too faint to see.");
+    ui::ToggleRow("Gamut outline", &s.vectorExtents);
+    UiResetRow(s.vectorExtents, UiDefaults().vectorExtents);
+    UiTip("Outline the outermost chroma excursions (the extents) - the source's "
+          "actual color footprint - even where the trace is too faint to see.");
     if (s.vectorExtents) {
-        ImGui::SameLine(); ImGui::SetNextItemWidth(110 * u);
-        ImGui::SliderFloat("##exop", &s.vectorExtentsOpacity, 0.0f, 1.0f, "opacity %.2f");
-        UiReset(s.vectorExtentsOpacity, UiDefaults().vectorExtentsOpacity);
+        ui::BeginSub();
+        ui::PercentRow("Opacity", &s.vectorExtentsOpacity);
+        UiResetRow(s.vectorExtentsOpacity, UiDefaults().vectorExtentsOpacity);
+        ui::EndSub();
     }
-    ImGui::Checkbox("Skin tone line", &s.vectorShowSkin);
-    UiReset(s.vectorShowSkin, UiDefaults().vectorShowSkin);
+    ui::ToggleRow("Skin tone line", &s.vectorShowSkin);
+    UiResetRow(s.vectorShowSkin, UiDefaults().vectorShowSkin);
     UiTip("Reference line along the classic skin-tone hue (the \"I-line\"): skin of "
           "all complexions clusters along it, varying far more in saturation than "
           "in hue.");
     if (s.vectorShowSkin) {
-        ImGui::SliderFloat("Skin angle", &s.vectorSkinAngleDeg, 90.0f, 160.0f, "%.1f deg");
-        UiReset(s.vectorSkinAngleDeg, UiDefaults().vectorSkinAngleDeg);
+        ui::BeginSub();
+        ui::SliderRow("Angle", &s.vectorSkinAngleDeg, 90.0f, 160.0f, "%.1f\xC2\xB0");
+        UiResetRow(s.vectorSkinAngleDeg, UiDefaults().vectorSkinAngleDeg);
         UiTip("Angle of the skin-tone line. No exact standard exists and tools "
               "disagree slightly, so it's adjustable.");
+        ui::EndSub();
     }
 }

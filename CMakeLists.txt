@@ -32,6 +32,7 @@ add_executable(HDRScopes WIN32
     src/util/Settings.cpp
     src/util/SdrWhite.cpp
     src/util/UpdateCheck.cpp
+    src/util/UiKit.cpp
     src/capture/CaptureSource.cpp
     src/capture/RegionPicker.cpp
     src/capture/PixelProbe.cpp

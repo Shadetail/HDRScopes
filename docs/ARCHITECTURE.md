@@ -33,6 +33,35 @@ probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
 - The ImGui UI is drawn at the Windows SDR-white brightness on HDR outputs
   while the scope graphs keep their true HDR nit values.
 
+## UI
+
+`main.cpp` composes the window: the scopes fill it, with floating chrome on
+top (a chip per panel for the scope type and that scope's settings, a toolbar
+for zoom / layout / settings, the pixel-or-peak readout) and the settings
+sidebar docked on the right (it overlays the scopes when the window is too
+narrow to dock). The scope chips and toolbar fade while the mouse is outside
+the window. Scopes receive the same fade through `ScopeFrame::controlsAlpha`.
+The waveform applies it to its reference-line tags (the number in a tag goes
+only half as transparent) and shows a hot or dragged tag at full opacity. The
+lines retain their own opacity setting.
+
+- `util/UiTheme.h` holds the palette, style metrics and font roles. The
+  backend writes ImGui vertex colors to the scRGB swapchain unconverted, i.e.
+  as linear values, so theme colors are authored as sRGB hex and linearized
+  there (`ui::C` / `ui::U`). Vertex colors are 8-bit, which leaves only a few
+  distinct levels near black once linearized — the dark neutrals sit on those
+  levels, and tinted darks are not available.
+- `util/UiFonts.h` builds the atlas (Segoe UI, one entry per `UiFont` role)
+  for the main window and the region picker alike.
+- `util/UiKit` is the widget kit (switches, sliders, segmented controls,
+  chips, line icons) on top of ImGui's item/ID machinery. Settings rows share
+  one label-left / control-right grid; every `*Row` leaves a single last item
+  covering the row, so `UiResetRow` (right-click reset + the changed-from-
+  default dot) and `UiTip` (delayed tooltip) placed after it apply to the
+  whole row.
+- Each scope draws its own settings (`IScope::DrawControls`) into the
+  sidebar's Scopes tab and its own graticule/labels (`DrawOverlay`).
+
 ## Shaders
 
 Compiled at runtime via d3dcompiler. Shipped builds load from a `shaders/`

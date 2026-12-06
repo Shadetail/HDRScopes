@@ -6,7 +6,9 @@
 #pragma once
 
 #include "util/Settings.h"
+#include "util/UiTheme.h"
 #include "imgui.h"
+#include <algorithm>
 
 inline const Settings& UiDefaults() { static const Settings d; return d; }
 
@@ -14,15 +16,38 @@ inline const Settings& UiDefaults() { static const Settings d; return d; }
 // this; fonts and style paddings are rebuilt in main.cpp's ApplyUiScale.
 inline float& UiScale() { static float s = 1.0f; return s; }
 
-inline bool UiResetClicked() {
-    return ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-}
+// True when the previous item was just right-clicked. Ends an in-progress text
+// edit on it, which would otherwise write its old text back over the reset
+// (defined in UiKit.cpp).
+bool UiResetClicked();
 
-// Applies to the previous item (slider, checkbox, combo, radio, button...).
+// Applies to the previous item (slider, switch, combo, segmented control...).
 template <typename T>
 inline bool UiReset(T& v, const T& def) {
     if (UiResetClicked()) { v = def; return true; }
     return false;
+}
+
+// The row UiResetRow last ran for (its top-left corner) and whether its value
+// was off the default: lets a UiTip that follows on the same row say so.
+struct UiResetMark { ImVec2 rowMin{}; int frame = -1; bool modified = false; };
+inline UiResetMark& UiLastResetRow() { static UiResetMark m; return m; }
+
+// UiReset for a settings row: additionally marks the row with a small dot in
+// the left gutter while its value differs from the default, which is what
+// makes the right-click reset discoverable.
+template <typename T>
+inline bool UiResetRow(T& v, const T& def) {
+    const bool reset = UiReset(v, def);
+    const bool modified = !(v == def);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    if (modified) {
+        const float u = UiScale();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(a.x - 8.0f * u, (a.y + b.y) * 0.5f),
+                                                    2.5f * u, ui::U(ui::col::Modified));
+    }
+    UiLastResetRow() = { a, ImGui::GetFrameCount(), modified };
+    return reset;
 }
 
 // ---- Delayed hover tooltips -------------------------------------------------
@@ -32,14 +57,46 @@ inline bool UiReset(T& v, const T& def) {
 
 inline bool& UiTipsEnabled() { static bool on = true; return on; }
 
+// While >= 0, tooltips open to the left of this x (the settings sidebar sets
+// it to its own left edge), so a row's tooltip doesn't cover the rows around
+// it. Falls back to the mouse position when there is no room on that side.
+inline float& UiTipDockX() { static float x = -1.0f; return x; }
+
 // Call right after a widget (and its UiReset) to attach its explanation.
 inline void UiTip(const char* text) {
     if (!UiTipsEnabled()) return;
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
+    const float u = UiScale();
+    const float wrapW = ImGui::GetFontSize() * 19.0f;
+    // A row that UiResetRow just handled also gets the reset hint.
+    const ImVec2 rowMin = ImGui::GetItemRectMin();
+    const UiResetMark& mark = UiLastResetRow();
+    const bool resettable = mark.frame == ImGui::GetFrameCount() && rowMin.x == mark.rowMin.x && rowMin.y == mark.rowMin.y;
+    const float dockX = UiTipDockX();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (dockX >= 0.0f && vp->WorkSize.y > 0 && dockX - 10.0f * u - (wrapW + 26.0f * u) > vp->WorkPos.x) {
+        const float y = std::clamp(rowMin.y - 4.0f * u, vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y);
+        // An explicit popup position bypasses ImGui's viewport clamping.
+        ImGui::SetNextWindowPos(ImVec2(dockX - 10.0f * u, y), ImGuiCond_Always, ImVec2(1.0f, (y - vp->WorkPos.y) / vp->WorkSize.y));
+    }
+    // Same shape as the menus (tooltips take the window rounding, not the
+    // popup one).
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(13.0f * u, 10.0f * u));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * u);
     if (ImGui::BeginTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
+        ImGui::PushTextWrapPos(wrapW);
         ImGui::TextUnformatted(text);
+        if (resettable) {
+            ImGui::Dummy(ImVec2(0.0f, 2.0f * u));
+            ImGui::PushFont(ui::Font(UiFont::Small));
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::C(mark.modified ? ui::col::Modified : ui::col::TextFaint));
+            ImGui::TextUnformatted(mark.modified ? "Changed from its default. Right-click to reset."
+                                                 : "Right-click to reset to the default.");
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+        }
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
+    ImGui::PopStyleVar(2);
 }
