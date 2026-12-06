@@ -11,6 +11,9 @@
 // primaries, 1.0 = 80 nits) — exactly what the color math downstream assumes.
 // An SDR output is captured as 8-bit sRGB and exposed through an *_SRGB view,
 // so reads come out linear too, with SDR white at 1.0.
+//
+// The capture texture is always in desktop orientation: a rotated output's
+// surface arrives in the panel's native orientation and is redrawn upright.
 #pragma once
 
 #include "util/Common.h"
@@ -57,7 +60,12 @@ private:
     bool RefreshOutput();
     bool CreateDuplicator();
     void ReleaseDuplicator();
-    bool EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt);
+    bool EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt, bool renderTarget);
+    bool CopyFrame(ID3D11Texture2D* surface);
+    // Rotated outputs only.
+    bool EnsureRotatePass();
+    bool EnsureStage(const D3D11_TEXTURE2D_DESC& surface);
+    bool RotateStageIntoTexture(UINT surfaceW, UINT surfaceH);
 
     ComPtr<ID3D11Device>            device_;
     ComPtr<ID3D11DeviceContext>     context_;
@@ -66,6 +74,16 @@ private:
     ComPtr<IDXGIOutputDuplication>  dup_;
     ComPtr<ID3D11Texture2D>         tex_;        // persistent GPU copy
     ComPtr<ID3D11ShaderResourceView> srv_;
+    // Rotated outputs: the surface is copied to stage_ (native orientation,
+    // readable) and drawn rotated into tex_ through rtv_.
+    ComPtr<ID3D11RenderTargetView>   rtv_;
+    ComPtr<ID3D11Texture2D>          stage_;
+    ComPtr<ID3D11ShaderResourceView> stageSRV_;
+    ComPtr<ID3D11VertexShader>       rotVS_;
+    ComPtr<ID3D11PixelShader>        rotPS_;
+    ComPtr<ID3D11Buffer>             rotCB_;
+    bool  rotateFailed_ = false;     // the rotate shaders didn't build
+    DXGI_MODE_ROTATION rotation_ = DXGI_MODE_ROTATION_IDENTITY;
 
     DXGI_OUTPUT_DESC outDesc_ = {};
     RECT  desktopRect_ = {};
