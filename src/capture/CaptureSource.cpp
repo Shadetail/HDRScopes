@@ -155,12 +155,14 @@ bool CaptureSource::SelectOutput(POINT pt, int explicitIndex, const wchar_t* dev
 bool CaptureSource::CreateDuplicator() {
     if (!output5_) return false;
 
-    // Priority-ordered format list. For HDR we want scRGB FP16 first so the
-    // downstream color math (1.0 = 80 nits, linear Rec.709) holds; R10G10B10A2
-    // would be HDR10 PQ/Rec2020 and require entirely different handling.
+    // The formats this app can interpret. For HDR that is scRGB float only
+    // (1.0 = 80 nits, linear Rec.709), which is what the desktop is composed
+    // in. DuplicateOutput1 hands a fullscreen application's back buffer over
+    // as-is when its format is listed, and converts to a listed one otherwise
+    // - so R10G10B10A2 must stay off the list: an HDR10 game's buffer would
+    // arrive as raw PQ / Rec.2020 code values and be scoped as linear scRGB.
     DXGI_FORMAT hdrFormats[] = {
         DXGI_FORMAT_R16G16B16A16_FLOAT,
-        DXGI_FORMAT_R10G10B10A2_UNORM,
         DXGI_FORMAT_R32G32B32A32_FLOAT,
     };
     DXGI_FORMAT sdrFormats[] = {

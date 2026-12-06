@@ -200,9 +200,8 @@ static bool FreezeFrame(Gfx& g, ID3D11ShaderResourceView* srv, int w, int h) {
     case DXGI_FORMAT_R32G32B32A32_FLOAT:
         break;
     default:
-        // R10G10B10A2 would be HDR10 PQ/Rec.2020 and needs a decode this
-        // passthrough path doesn't have; the duplicator only hands it out on
-        // exotic setups, so the picker just works over black there.
+        // Not a format the capture asks for (see CaptureSource's format
+        // lists); the picker just works over black.
         HDRLog("[RegionPicker] no preview for capture format %d", (int)td.Format);
         return false;
     }

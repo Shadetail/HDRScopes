@@ -106,14 +106,6 @@ bool PixelProbe::Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
         const float* f = (const float*)p;
         outRGB[0] = f[0]; outRGB[1] = f[1]; outRGB[2] = f[2];
         break; }
-    case DXGI_FORMAT_R10G10B10A2_UNORM: {
-        unsigned int v = *(const unsigned int*)p;
-        // HDR10 PQ/Rec2020 — approximate back to scRGB is non-trivial; report raw
-        // normalized so the probe still tracks. Treated as already ~linear-ish.
-        outRGB[0] = ((v >>  0) & 0x3FF) / 1023.0f;
-        outRGB[1] = ((v >> 10) & 0x3FF) / 1023.0f;
-        outRGB[2] = ((v >> 20) & 0x3FF) / 1023.0f;
-        break; }
     case DXGI_FORMAT_B8G8R8A8_UNORM: {
         outRGB[2] = p[0] / 255.0f; outRGB[1] = p[1] / 255.0f; outRGB[0] = p[2] / 255.0f;
         break; }
