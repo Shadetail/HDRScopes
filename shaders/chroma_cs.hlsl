@@ -1,6 +1,6 @@
 // Shared 2D chroma accumulation for the vectorscope and CIE chromaticity scope.
 // Each source pixel maps to a point in [0,1]^2 and increments a square bin grid.
-//   mode 0 = vectorscope (Rec.709-matrix Y'CbCr; PQ or Rec.709-gamma encoding)
+//   mode 0 = vectorscope (Rec.709-matrix Y'CbCr; PQ or SDR code-value encoding)
 //   mode 1 = CIE 1931 xy
 //   mode 2 = CIE 1976 u'v'
 #include "colorspaces.hlsli"
@@ -15,10 +15,14 @@ cbuffer CCB : register(b0)
     float gScale, gSdrNorm, _pg, _ph; // vector chroma scale; SDR-white scRGB (=nits/80)
 };
 
-// Rec.709 OETF, sign/range preserving (handles negatives and > 1.0).
-float3 Rec709OETF(float3 x) {
+// Piecewise sRGB encode, sign/range preserving (handles negatives and > 1.0).
+// The inverse of the decode every SDR pixel went through on its way here
+// (Windows composes SDR content with the piecewise sRGB curve, and an 8-bit
+// capture is read through an _SRGB view), so it returns the R'G'B' code values
+// the application put on screen - whatever display gamma they were made for.
+float3 SrgbEncode(float3 x) {
     float3 a = abs(x);
-    float3 v = (a < 0.018) ? (4.5 * a) : (1.0993 * pow(a, 0.45) - 0.0993);
+    float3 v = (a <= 0.0031308) ? (12.92 * a) : (1.055 * pow(a, 1.0 / 2.4) - 0.055);
     return sign(x) * v;
 }
 
@@ -49,10 +53,11 @@ bool MapPoint(float3 c, out float2 p)
         //   independent of the SDR-white level. (Not a broadcast-exact BT.2100
         //   scope: the source is the composited scRGB desktop, not code values,
         //   so authored HDR bar patterns need not land exactly on the targets.)
-        //  Rec.709 gamma: classic SDR vectorscope (matches DaVinci SDR timelines) —
-        //   normalized to SDR white so 100% SDR primaries hit full amplitude.
+        //  SDR: classic SDR vectorscope of the signal's own code values (matches
+        //   DaVinci SDR timelines) — normalized to SDR white and sRGB-encoded,
+        //   so 75% and 100% bars land on the 75% and 100% targets.
         float3 sig = gVectorPQ ? PQEncode(c)
-                               : Rec709OETF(c / max(gSdrNorm, 1e-4));
+                               : SrgbEncode(c / max(gSdrNorm, 1e-4));
         float Y  = dot(sig, float3(0.2126, 0.7152, 0.0722));
         float Cb = (sig.b - Y) / 1.8556;
         float Cr = (sig.r - Y) / 1.5748;

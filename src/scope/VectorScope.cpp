@@ -3,21 +3,21 @@
 #include "util/UiKit.h"
 #include <cmath>
 
-// Rec.709 OETF (sign/range preserving) — mirrors the compute shader.
-static double OETF709(double x) {
+// Piecewise sRGB encode (sign/range preserving) — mirrors the compute shader.
+static double SrgbEncode(double x) {
     double a = std::fabs(x);
-    double v = (a < 0.018) ? (4.5 * a) : (1.0993 * std::pow(a, 0.45) - 0.0993);
+    double v = (a <= 0.0031308) ? (12.92 * a) : (1.055 * std::pow(a, 1.0 / 2.4) - 0.055);
     return (x < 0 ? -v : v);
 }
 
 // Per-channel encode matching chroma_cs: PQ (absolute nits, sign preserving)
-// or Rec.709 gamma normalized to SDR white.
+// or the SDR code value (sRGB-encoded, normalized to SDR white).
 static double Encode(double x, double sdrNorm, bool usePQ) {
     if (usePQ) {
         double v = pq::LinearToPQ(std::fabs(x));
         return (x < 0 ? -v : v);
     }
-    return OETF709(x / std::max(sdrNorm, 1e-4));
+    return SrgbEncode(x / std::max(sdrNorm, 1e-4));
 }
 
 // scRGB (with given SDR-white) -> Y'CbCr plot point [0,1]^2, matching chroma_cs.

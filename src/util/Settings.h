@@ -94,7 +94,7 @@ struct Settings {
     bool   vectorColorize = true;
     bool   vectorExtents = true;
     float  vectorExtentsOpacity = 0.05f;
-    bool   vectorPQ = true;           // encode PQ (absolute nits) instead of Rec.709 gamma
+    bool   vectorPQ = true;           // encode PQ (absolute nits) instead of SDR code values
     bool   vectorSdrMarkers = true;   // PQ mode: mark where 100% SDR primaries land
 
     // ---- CIE ----
