@@ -8,7 +8,10 @@ C++20 / DX11 / Dear ImGui (1.90.6, vendored clean in `third_party/imgui`).
 Captures the desktop via DXGI Desktop Duplication as **scRGB FP16** (linear
 Rec.709, 1.0 = 80 nits). An SDR output is captured as 8-bit sRGB and read
 through an `_SRGB` view, so it reaches the scopes linear too, with SDR white
-at 1.0 (80 nits). Color-conversion HLSL adapted from SKIV's
+at 1.0 (80 nits). A rotated output's surface arrives in the panel's native
+orientation; `CaptureSource` redraws it upright (`shaders/rotate_ps.hlsl`), so
+the capture texture is always in desktop orientation. Color-conversion HLSL
+adapted from SKIV's
 `colorspaces.hlsli` (MIT, notice retained in the file).
 
 ## Pipeline
@@ -93,11 +96,13 @@ startup).
   Waveform).
 - Vectorscope skin-tone line angle is an approximation (configurable);
   target positions are exact (75%/100% amplitudes of the Y'CbCr matrix).
+  Its SDR mode re-encodes with the piecewise sRGB curve, the inverse of the
+  decode ordinary SDR content goes through on the way to the capture, so it
+  plots the code values the application output, whatever display gamma they
+  were graded for. (Content that the application or Windows color-manages
+  before composition is plotted as composited, not as authored.)
 - Sub-0 (undershoot) RGB excursions clamp to the bottom bin rather than
   rendering below the 0-line.
-- Rotated outputs are not handled: Desktop Duplication delivers the surface
-  unrotated (`DXGI_OUTDUPL_DESC::Rotation` is ignored), so on a portrait
-  monitor the scopes are sideways and regions/probe map to the wrong pixels.
 - An output on a different adapter than the app's D3D device cannot be
   duplicated (hybrid-GPU laptops); the Source tab says so, but there is no
   per-adapter device.

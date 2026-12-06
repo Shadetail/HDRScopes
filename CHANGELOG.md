@@ -4,6 +4,40 @@ User-facing changes per release. When a `vX.Y.Z` tag is pushed, the release
 workflow copies the matching `## vX.Y.Z` section into the GitHub Release body,
 so every release ships with a readable summary.
 
+## Unreleased
+
+- New interface. The scopes fill the window; all settings live in a sidebar
+  that docks beside them (Source / Scopes / View / App). Each panel has a
+  chip for picking its scope and opening that scope's settings, and the
+  floating controls fade while the mouse is elsewhere. Right-click any
+  setting to reset it — a dot marks the ones you changed.
+- SDR monitors measure correctly now. Their 8-bit signal was read as if it
+  were linear light: mid-grey showed 40 nits instead of 17, and the 8-bit
+  readout showed 188 for code 128.
+- Rotated (portrait) monitors are supported: scopes, regions, the hover
+  probe and the region picker all follow the desktop's orientation.
+- Thin traces no longer drop out in small panels (quad layout, small
+  windows, AA off or 4×): a flat patch could vanish from the waveform or
+  histogram entirely.
+- Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets
+  (they fell about 4% short), and 100% blue and cyan are no longer dropped
+  at the plot edge.
+- "Supersample" extents really read every source pixel; low-pass and source
+  blur no longer pull in pixels from outside the scoped region; Window mode
+  no longer includes the strip around a window's invisible resize borders.
+- The 8-bit readout no longer shows "255+" for plain SDR white.
+- The window's position, size and maximized state are remembered (they
+  never were), and settings survive a Windows shutdown or sign-out.
+- Tapping Alt no longer freezes the scopes; the app idles while minimized
+  or locked instead of running flat out.
+- Switching HDR on or off, or changing resolution, while the app runs is
+  picked up; a display that can't be captured says so instead of showing
+  the previous monitor's frozen image.
+- Region picker: Alt+F4 cancels it (it used to leave a hidden, stuck
+  process).
+- Running the exe without its `shaders` folder (straight out of the zip)
+  now explains what is wrong instead of showing empty scopes.
+
 ## v1.0.7 — 2026-09-06
 
 - Region picker in true HDR: "Select region on screen (drag)" now previews
