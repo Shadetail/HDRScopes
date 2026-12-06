@@ -1,7 +1,7 @@
 #include "compute/Blur.h"
 #include "util/ShaderCompiler.h"
 
-namespace { struct BCB { UINT w, h; float sigma, dirX; float dirY, p0, p1, p2; }; }
+namespace { struct BCB { UINT w, h; float sigma, dirX; float dirY, p0, p1, p2; INT cropX, cropY, cropW, cropH; }; }
 
 bool Blur::Init(ID3D11Device* dev) {
     device_ = dev; device_->GetImmediateContext(&context_);
@@ -31,7 +31,8 @@ bool Blur::EnsureTargets(UINT w, UINT h) {
     w_ = w; h_ = h; return true;
 }
 
-ID3D11ShaderResourceView* Blur::Apply(ID3D11ShaderResourceView* srcSRV, UINT w, UINT h, float radiusPx) {
+ID3D11ShaderResourceView* Blur::Apply(ID3D11ShaderResourceView* srcSRV, UINT w, UINT h, float radiusPx,
+                                      int cropX, int cropY, int cropW, int cropH) {
     if (!srcSRV || radiusPx <= 0.05f || !cs_ || w == 0 || h == 0) return srcSRV;
     if (!EnsureTargets(w, h)) return srcSRV;
 
@@ -44,6 +45,7 @@ ID3D11ShaderResourceView* Blur::Apply(ID3D11ShaderResourceView* srcSRV, UINT w, 
         if (SUCCEEDED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
             BCB* cb = (BCB*)ms.pData; *cb = {};
             cb->w = w; cb->h = h; cb->sigma = radiusPx; cb->dirX = dx; cb->dirY = dy;
+            cb->cropX = cropX; cb->cropY = cropY; cb->cropW = cropW; cb->cropH = cropH;
             context_->Unmap(cb_.Get(), 0);
         }
         ID3D11Buffer* cbs[] = { cb_.Get() }; context_->CSSetConstantBuffers(0, 1, cbs);

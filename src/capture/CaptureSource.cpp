@@ -16,9 +16,12 @@ std::vector<CaptureSource::OutputInfo> CaptureSource::EnumerateOutputs() {
 
     int globalIndex = 0;
     ComPtr<IDXGIAdapter1> adapter;
-    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+    HRESULT hr;
+    for (UINT a = 0; (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
+        if (FAILED(hr)) return result;
         ComPtr<IDXGIOutput> output;
-        for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+        for (UINT o = 0; (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
+            if (FAILED(hr)) return result;
             DXGI_OUTPUT_DESC desc = {};
             output->GetDesc(&desc);
             if (desc.AttachedToDesktop) {
@@ -44,7 +47,20 @@ bool CaptureSource::Init(ID3D11Device* device, POINT pickPoint) {
     return CreateDuplicator();
 }
 
-bool CaptureSource::SelectOutput(POINT pt, int explicitIndex) {
+// deviceName (when given) wins over explicitIndex, which wins over pt. A
+// search by name has no fallback: it re-finds the output already selected, and
+// failing leaves the selection as it was.
+bool CaptureSource::SelectOutput(POINT pt, int explicitIndex, const wchar_t* deviceName) {
+    if (!deviceName) {
+        requestedPoint_ = pt;
+        requestedIndex_ = explicitIndex;
+        outDesc_ = {};
+        desktopRect_ = {};
+        curOutputIndex_ = -1;
+        isHDR_ = false;
+        output_.Reset();
+        output5_.Reset();
+    }
     ComPtr<IDXGIFactory1> factory;
     HR_RET(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
 
@@ -54,13 +70,18 @@ bool CaptureSource::SelectOutput(POINT pt, int explicitIndex) {
     int globalIndex = 0;
 
     ComPtr<IDXGIAdapter1> adapter;
-    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+    HRESULT hr;
+    for (UINT a = 0; (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
+        HR_RET(hr, "EnumAdapters1");
         ComPtr<IDXGIOutput> output;
-        for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+        for (UINT o = 0; (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
+            HR_RET(hr, "EnumOutputs");
             DXGI_OUTPUT_DESC desc = {};
             output->GetDesc(&desc);
             bool match = false;
-            if (explicitIndex >= 0) {
+            if (deviceName) {
+                match = wcscmp(desc.DeviceName, deviceName) == 0;
+            } else if (explicitIndex >= 0) {
                 match = (globalIndex == explicitIndex);
             } else {
                 match = desc.AttachedToDesktop && PtInRect(&desc.DesktopCoordinates, pt);
@@ -78,13 +99,17 @@ bool CaptureSource::SelectOutput(POINT pt, int explicitIndex) {
         if (chosen) break;
     }
 
+    if (!chosen && deviceName) return false;
+
     // Fallback: first attached output.
     if (!chosen) {
         HDRLog("[CaptureSource] no output matched; falling back to the first attached output.");
         globalIndex = 0;
-        for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        for (UINT a = 0; (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
+            HR_RET(hr, "EnumAdapters1");
             ComPtr<IDXGIOutput> output;
-            for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+            for (UINT o = 0; (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
+                HR_RET(hr, "EnumOutputs");
                 DXGI_OUTPUT_DESC desc = {};
                 output->GetDesc(&desc);
                 if (desc.AttachedToDesktop) {
@@ -105,11 +130,14 @@ bool CaptureSource::SelectOutput(POINT pt, int explicitIndex) {
         return false;
     }
 
+    const bool hdr = OutputIsHDR(chosen.Get());
+    if (hdr != isHDR_ || !EqualRect(&desktopRect_, &chosenDesc.DesktopCoordinates))
+        hasFrame_ = false;
     output_ = chosen;
     outDesc_ = chosenDesc;
     desktopRect_ = chosenDesc.DesktopCoordinates;
     curOutputIndex_ = chosenIndex;
-    isHDR_ = OutputIsHDR(chosen.Get());
+    isHDR_ = hdr;
 
     if (FAILED(chosen.As(&output5_))) {
         HDRLog("[CaptureSource] IDXGIOutput5 unavailable (need Windows 10 1803+).");
@@ -166,15 +194,30 @@ void CaptureSource::ReleaseDuplicator() {
 }
 
 bool CaptureSource::EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt) {
+    // An 8-bit desktop image is sRGB-encoded, while everything downstream
+    // (scopes, peak meter, blur) reads the capture as linear scRGB. Keep the
+    // copy typeless (CopyResource from the UNORM desktop surface stays legal)
+    // and view it as *_SRGB, so every read linearizes: SDR white becomes 1.0,
+    // i.e. the 80-nit reference. Float captures are already linear scRGB.
+    DXGI_FORMAT texFmt = fmt, viewFmt = fmt;
+    switch (fmt) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+        texFmt = DXGI_FORMAT_B8G8R8A8_TYPELESS; viewFmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; break;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+        texFmt = DXGI_FORMAT_R8G8B8A8_TYPELESS; viewFmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; break;
+    default: break;
+    }
+
     // Compare against the texture's own description, not format_: a retarget
     // rewrites format_ from the new duplicator before the first frame arrives,
     // so an HDR<->SDR switch between same-resolution outputs used to keep the
     // old-format texture and every CopyResource into it silently failed.
-    if (tex_) {
+    if (tex_ && srv_) {
         D3D11_TEXTURE2D_DESC cur = {};
         tex_->GetDesc(&cur);
-        if (cur.Width == w && cur.Height == h && cur.Format == fmt) return true;
+        if (cur.Width == w && cur.Height == h && cur.Format == texFmt) return true;
     }
+    hasFrame_ = false;
     tex_.Reset();
     srv_.Reset();
 
@@ -182,13 +225,13 @@ bool CaptureSource::EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt) {
     td.Width = w; td.Height = h;
     td.ArraySize = 1; td.MipLevels = 1;
     td.SampleDesc = { 1, 0 };
-    td.Format = fmt;
+    td.Format = texFmt;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     HR_RET(device_->CreateTexture2D(&td, nullptr, &tex_), "Create persistent capture texture");
 
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-    sd.Format = fmt;
+    sd.Format = viewFmt;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     sd.Texture2D.MipLevels = 1;
     HR_RET(device_->CreateShaderResourceView(tex_.Get(), &sd, &srv_), "Create capture SRV");
@@ -204,7 +247,7 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
         ULONGLONG now = GetTickCount64();
         if (now - lastDupAttemptMs_ < 500) return hasFrame_;
         lastDupAttemptMs_ = now;
-        if (!CreateDuplicator()) return hasFrame_; // keep last frame if any
+        if (!RefreshOutput() || !CreateDuplicator()) return hasFrame_;
     }
 
     DXGI_OUTDUPL_FRAME_INFO info = {};
@@ -218,9 +261,9 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
     if (hr == DXGI_ERROR_ACCESS_LOST) {
         HDRLog("[CaptureSource] ACCESS_LOST; rebuilding duplicator.");
         ReleaseDuplicator();
-        // Re-evaluate HDR state (a mode change may have toggled it).
-        isHDR_ = OutputIsHDR(output_.Get());
-        CreateDuplicator();
+        // A mode change may have toggled HDR or moved/resized the output.
+        lastDupAttemptMs_ = GetTickCount64();
+        if (RefreshOutput()) CreateDuplicator();
         return hasFrame_;
     }
     if (FAILED(hr)) {
@@ -231,7 +274,9 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
     frameHeld_ = true;
 
     // LastPresentTime == 0 means only the mouse moved (no pixel update): reuse.
-    if (info.LastPresentTime.QuadPart != 0) {
+    // Except while there is no frame yet: the surface always holds the current
+    // desktop image, and on a static desktop no pixel update may follow.
+    if (info.LastPresentTime.QuadPart != 0 || !hasFrame_) {
         ComPtr<ID3D11Texture2D> srcTex;
         if (SUCCEEDED(res.As(&srcTex))) {
             D3D11_TEXTURE2D_DESC sdesc = {};
@@ -244,19 +289,35 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
         }
     }
 
-    dup_->ReleaseFrame();
+    hr = dup_->ReleaseFrame();
     frameHeld_ = false;
+    if (hr == DXGI_ERROR_ACCESS_LOST) ReleaseDuplicator();
     return hasFrame_;
 }
 
+// Re-resolve the selected output through a fresh factory. DXGI caches output
+// descriptions per factory, so after a display change the objects held here
+// still report the old HDR state and desktop rectangle. No-op when the output
+// can't be found (unplugged): the next duplicator attempt tries again.
+bool CaptureSource::RefreshOutput() {
+    if (!outDesc_.DeviceName[0]) return SelectOutput(requestedPoint_, requestedIndex_);
+    const std::wstring name = outDesc_.DeviceName;
+    return SelectOutput(POINT{0, 0}, -1, name.c_str());
+}
+
+// A retarget drops the previous output's frame: if the new output can't be
+// duplicated, showing nothing beats scoping a frozen image of another monitor
+// under the new one's name and rectangle.
 bool CaptureSource::RetargetToPoint(POINT pickPoint) {
     ReleaseDuplicator();
+    hasFrame_ = false;
     if (!SelectOutput(pickPoint, -1)) return false;
     return CreateDuplicator();
 }
 
 bool CaptureSource::RetargetToIndex(int outputIndex) {
     ReleaseDuplicator();
+    hasFrame_ = false;
     if (!SelectOutput(POINT{0, 0}, outputIndex)) return false;
     return CreateDuplicator();
 }

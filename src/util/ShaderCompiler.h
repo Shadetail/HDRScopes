@@ -8,6 +8,9 @@
 
 namespace shader {
 
+// Whether the shader folder was found at all (it ships next to the exe).
+bool Available();
+
 // Compile a .hlsl file (filename relative to the shader dir) at the given entry
 // point and target (e.g. "cs_5_0", "vs_5_0", "ps_5_0"). Returns the bytecode blob.
 ComPtr<ID3DBlob> CompileFromFile(const wchar_t* filename,

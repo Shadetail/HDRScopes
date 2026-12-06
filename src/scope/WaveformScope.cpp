@@ -12,12 +12,14 @@ struct WaveCB {
     UINT extentCols, sampleW, sampleH, useBilinear;
     INT  cropX, cropY, cropW, cropH;
     UINT srcW, srcH, lowPassRadius, blurExtents;
+    UINT extentRows, separateExtents, p1, p2;
 };
 struct GraphCB {
     UINT  graphCols, bins, channels, mode;
     float gain; UINT colorize, extentsPoints, chanMask;
     float uvScaleX, uvScaleY, uvOffX, uvOffY;
     float yAxisTop01; UINT extentCols; float extentsOpacity, p1;
+    float footX, footY, rtW, rtH;
 };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
 }
@@ -54,7 +56,8 @@ Margins WaveformScope::GetMargins(const Settings&) const {
 }
 
 void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,
-                            UINT& graphCols, UINT& bins, UINT& sampleW, UINT& sampleH, UINT& extCols) {
+                            UINT& graphCols, UINT& bins, UINT& sampleW, UINT& sampleH,
+                            UINT& extCols, UINT& extRows) {
     cropW = std::max(cropW, 1); cropH = std::max(cropH, 1);
     // Continuous quality: sample the source at 1/f resolution (f = 1 → per pixel).
     float f = std::clamp(s.qualityDownsample, 1.0f, 16.0f);
@@ -63,6 +66,8 @@ void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,
     bins = 1080;
     graphCols = std::min(sampleW, 3840u);
     extCols = s.waveExtentsSupersample ? (UINT)std::min(cropW, 3840) : graphCols;
+    // Supersampled extents read every source row as well as every column.
+    extRows = s.waveExtentsSupersample ? (UINT)cropH : sampleH;
 }
 
 bool WaveformScope::EnsureBins(UINT graphCols, UINT bins, UINT channels, UINT extCols) {
@@ -97,8 +102,10 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
     if (!in.srcSRV || in.cropW <= 0 || in.cropH <= 0) return;
     curMode_ = s.waveMode;
     UINT channels = (s.waveMode == 1) ? 3u : 1u;
-    UINT graphCols, bins, sampleW, sampleH, extCols;
-    DimsFor(s, in.cropW, in.cropH, graphCols, bins, sampleW, sampleH, extCols);
+    UINT graphCols, bins, sampleW, sampleH, extCols, extRows;
+    DimsFor(s, in.cropW, in.cropH, graphCols, bins, sampleW, sampleH, extCols, extRows);
+    const bool separateExtents = s.waveExtents && s.waveExtentsSupersample &&
+                                 ((UINT)in.cropW > sampleW || extRows > sampleH);
     if (!EnsureBins(graphCols, bins, channels, extCols)) return;
     perColSamples_ = std::max(1.0f, (float)sampleW * (float)sampleH / (float)graphCols);
 
@@ -122,6 +129,7 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
         cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
         cb->srcW = in.srcW; cb->srcH = in.srcH; cb->lowPassRadius = lowPassRadius; cb->blurExtents = blurExtents;
+        cb->extentRows = extRows; cb->separateExtents = separateExtents; cb->p1 = cb->p2 = 0;
         context_->Unmap(computeCB_.Get(), 0);
     }
 
@@ -145,11 +153,10 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
     context_->CSSetShader(csHisto_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(sampleW, 8), DivUp(sampleH, 8), 1);
 
-    // CSHistogram can only populate sampleW distinct extent columns; when the
-    // supersampled extents grid is finer than that, resample per extent column.
-    if (s.waveExtents && extCols > sampleW) {
+    // Sample every source column even when several share one extents column.
+    if (separateExtents) {
         context_->CSSetShader(csExtents_.Get(), nullptr, 0);
-        context_->Dispatch(DivUp(extCols, 8), DivUp(sampleH, 8), 1);
+        context_->Dispatch(DivUp((UINT)in.cropW, 8), DivUp(extRows, 8), 1);
     }
 
     ID3D11UnorderedAccessView* nUAV[] = { nullptr, nullptr, nullptr };
@@ -219,6 +226,13 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
         cb->yAxisTop01 = (float)YAxisTop01(f, s); cb->extentCols = extCols_;
         cb->extentsOpacity = std::clamp(s.waveExtentsOpacity, 0.0f, 1.0f);
         cb->p1 = 0;
+        // The target is drawn at panel size through a 2x2 filter. At r target
+        // pixels per panel pixel that skips r - 2 rows/columns between taps,
+        // so above 2x a cell must show in r - 1 neighboring pixels to be sure
+        // of landing on a tap.
+        cb->footX = std::max(1.0f, (float)outW / std::max(1.0f, f.graphP1.x - f.graphP0.x) - 1.0f);
+        cb->footY = std::max(1.0f, (float)outH / std::max(1.0f, f.graphP1.y - f.graphP0.y) - 1.0f);
+        cb->rtW = (float)outW; cb->rtH = (float)outH;
         context_->Unmap(graphCB_.Get(), 0);
     }
 
@@ -324,6 +338,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         for (UINT c = 0; c < extCols_; ++c) {
             uint32_t mn = bins_, mx = 0;
             for (UINT ch = 0; ch < channels_; ++ch) {
+                if (curMode_ == 1 && !s.channelEnabled[ch]) continue;  // like the traces
                 uint32_t cmn = extData_[(size_t)(2 * ch + 0) * extCols_ + c];
                 uint32_t cmx = extData_[(size_t)(2 * ch + 1) * extCols_ + c];
                 if (cmn <= cmx) { mn = std::min(mn, cmn); mx = std::max(mx, cmx); }

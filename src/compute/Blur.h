@@ -9,8 +9,10 @@
 class Blur {
 public:
     bool Init(ID3D11Device* device);
-    // Returns a blurred SRV (or srcSRV unchanged if radius <= 0).
-    ID3D11ShaderResourceView* Apply(ID3D11ShaderResourceView* srcSRV, UINT w, UINT h, float radiusPx);
+    // Returns a blurred SRV (or srcSRV unchanged if radius <= 0). The crop is
+    // the region being scoped: the blur only mixes pixels from inside it.
+    ID3D11ShaderResourceView* Apply(ID3D11ShaderResourceView* srcSRV, UINT w, UINT h, float radiusPx,
+                                    int cropX, int cropY, int cropW, int cropH);
     void Shutdown();
 
 private:

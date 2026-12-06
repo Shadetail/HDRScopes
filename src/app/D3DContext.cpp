@@ -87,8 +87,9 @@ void D3DContext::Resize(UINT w, UINT h) {
     CreateRTV();
 }
 
-void D3DContext::Present(bool vsync) {
-    if (swapchain_) swapchain_->Present(vsync ? 1 : 0, 0);
+HRESULT D3DContext::Present(bool vsync, bool testOnly) {
+    if (!swapchain_) return E_FAIL;
+    return swapchain_->Present(vsync ? 1 : 0, testOnly ? DXGI_PRESENT_TEST : 0);
 }
 
 void D3DContext::Shutdown() {

@@ -1,4 +1,6 @@
 #include "capture/PixelProbe.h"
+#include <cmath>
+#include <cstring>
 
 // IEEE half -> float.
 static float HalfToFloat(unsigned short h) {
@@ -24,6 +26,12 @@ static float HalfToFloat(unsigned short h) {
     return out;
 }
 
+// sRGB 8-bit code value -> linear, as sampling through an *_SRGB view does.
+static float SrgbToLinear(unsigned char code) {
+    const float c = code / 255.0f;
+    return (c <= 0.04045f) ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
 bool PixelProbe::Init(ID3D11Device* device) {
     device_ = device;
     device_->GetImmediateContext(&context_);
@@ -31,9 +39,10 @@ bool PixelProbe::Init(ID3D11Device* device) {
 }
 
 bool PixelProbe::EnsureStaging(DXGI_FORMAT fmt) {
-    if (staging_[0] && stagingFmt_ == fmt) return true;
+    if (staging_[0] && staging_[1] && stagingFmt_ == fmt) return true;
     for (auto& s : staging_) s.Reset();
     pending_[0] = pending_[1] = false;
+    haveLast_ = false;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = 1; td.Height = 1; td.ArraySize = 1; td.MipLevels = 1;
     td.SampleDesc = { 1, 0 };
@@ -57,9 +66,11 @@ bool PixelProbe::Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
     srv->GetResource(&res);
     ComPtr<ID3D11Texture2D> tex;
     if (FAILED(res.As(&tex))) return false;
-    D3D11_TEXTURE2D_DESC td = {};
-    tex->GetDesc(&td);
-    if (!EnsureStaging(td.Format)) return false;
+    // The readback is raw bytes, so decode them the way the view the scopes
+    // read through does (the capture exposes 8-bit frames as *_SRGB).
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+    srv->GetDesc(&vd);
+    if (!EnsureStaging(vd.Format)) return false;
 
     // Copy the current texel into this frame's buffer.
     int writeIdx = writeIdx_;
@@ -86,7 +97,7 @@ bool PixelProbe::Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
     }
     bool ok = true;
     const unsigned char* p = (const unsigned char*)ms.pData;
-    switch (td.Format) {
+    switch (vd.Format) {
     case DXGI_FORMAT_R16G16B16A16_FLOAT: {
         const unsigned short* h = (const unsigned short*)p;
         outRGB[0] = HalfToFloat(h[0]); outRGB[1] = HalfToFloat(h[1]); outRGB[2] = HalfToFloat(h[2]);
@@ -103,13 +114,17 @@ bool PixelProbe::Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
         outRGB[1] = ((v >> 10) & 0x3FF) / 1023.0f;
         outRGB[2] = ((v >> 20) & 0x3FF) / 1023.0f;
         break; }
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: {
+    case DXGI_FORMAT_B8G8R8A8_UNORM: {
         outRGB[2] = p[0] / 255.0f; outRGB[1] = p[1] / 255.0f; outRGB[0] = p[2] / 255.0f;
         break; }
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: {
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: {
+        outRGB[2] = SrgbToLinear(p[0]); outRGB[1] = SrgbToLinear(p[1]); outRGB[0] = SrgbToLinear(p[2]);
+        break; }
+    case DXGI_FORMAT_R8G8B8A8_UNORM: {
         outRGB[0] = p[0] / 255.0f; outRGB[1] = p[1] / 255.0f; outRGB[2] = p[2] / 255.0f;
+        break; }
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: {
+        outRGB[0] = SrgbToLinear(p[0]); outRGB[1] = SrgbToLinear(p[1]); outRGB[2] = SrgbToLinear(p[2]);
         break; }
     default:
         ok = false;

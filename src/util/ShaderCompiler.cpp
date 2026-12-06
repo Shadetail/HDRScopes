@@ -32,6 +32,10 @@ static std::wstring ShaderPath(const wchar_t* filename) {
     return ShaderDir() + L"/" + filename;
 }
 
+bool Available() {
+    return GetFileAttributesW(ShaderPath(L"colorspaces.hlsli").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 ComPtr<ID3DBlob> CompileFromFile(const wchar_t* filename,
                                  const char* entry,
                                  const char* target) {

@@ -36,7 +36,9 @@ void CSPeak(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         // peaks need non-negative floats for the uint-compare InterlockedMax.
         float  lum = max(dot(c, float3(0.2126390, 0.7151686, 0.0721923)), 0.0);
         float3 cp  = max(c, 0.0);
-        v = uint4(asuint(lum), asuint(cp.r), asuint(cp.g), asuint(cp.b));
+        // (sign bit masked: max(-0.0, 0.0) may return -0.0, whose bit pattern
+        // 0x80000000 would beat every real value in the uint compare)
+        v = uint4(asuint(lum), asuint(cp.r), asuint(cp.g), asuint(cp.b)) & 0x7FFFFFFFu;
         lumSum = lum;  // no cap: Clamp_scRGB already bounds each value at 65504
     }
     sMax[gi] = v;

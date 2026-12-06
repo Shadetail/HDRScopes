@@ -5,10 +5,13 @@
 #include <cmath>
 
 void ScopePanel::EnsureScope(ScopeType want) {
-    if (scope_ && type_ == want) return;
+    // (a type whose Init failed is not retried: its shaders would be
+    // recompiled, and fail again, every frame)
+    if (type_ == want && (scope_ || initFailed_)) return;
     if (scope_) scope_->Shutdown();
     scope_ = CreateScope(want);
     if (scope_ && !scope_->Init(device_)) scope_.reset();
+    initFailed_ = !scope_;
     type_ = want;
 }
 

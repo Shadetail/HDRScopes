@@ -27,4 +27,5 @@ private:
     ID3D11Device* device_ = nullptr;
     std::unique_ptr<IScope> scope_;
     ScopeType type_ = (ScopeType)-1;
+    bool initFailed_ = false;  // type_ could not be created
 };

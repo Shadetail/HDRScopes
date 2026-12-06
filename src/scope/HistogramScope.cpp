@@ -8,7 +8,8 @@
 
 namespace {
 struct HCB { UINT bins, sampleW, sampleH, useBilinear; INT cropX, cropY, cropW, cropH; UINT srcW, srcH, p0, p1; };
-struct GCB { UINT bins, mode, chanMask, colorize; float gain, uvScaleX, uvOffX, xAxisTop01; };
+struct GCB { UINT bins, mode, chanMask, colorize; float gain, uvScaleX, uvOffX, xAxisTop01;
+             float footX, rtW, p1, p2; };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
 void SampleDims(const Settings& s, int cw, int ch, UINT& sw, UINT& sh) {
     float f = std::clamp(s.qualityDownsample, 1.0f, 16.0f);
@@ -91,6 +92,12 @@ void HistogramScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Set
         cb->gain = s.histoGain * (2073600.0f / totalSamples_);
         cb->uvScaleX = 1.0f / f.zoom; cb->uvOffX = f.panX;
         cb->xAxisTop01 = (float)XAxisTop01(f, s);
+        // The target is drawn at panel size through a 2x2 filter. At r target
+        // pixels per panel pixel that skips r - 2 columns between taps, so
+        // above 2x a bin must show in r - 1 neighboring pixels to be sure of
+        // landing on a tap.
+        cb->footX = std::max(1.0f, (float)outW / std::max(1.0f, f.graphP1.x - f.graphP0.x) - 1.0f);
+        cb->rtW = (float)outW; cb->p1 = cb->p2 = 0;
         context_->Unmap(graphCB_.Get(), 0);
     }
     const float clear[4] = { 0, 0, 0, 1 };
@@ -208,7 +215,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
             const float rowH = (bot - top) / 4.0f;
             for (int k = 0; k < 4; ++k) mark(k, top + rowH * k, top + rowH * (k + 1));
         } else {
-            for (int k = 1; k < 4; ++k) mark(k, top, bot);
+            for (int k = 1; k < 4; ++k) if (s.histoChannelEnabled[k - 1]) mark(k, top, bot);
         }
         dl->PopClipRect();
     }

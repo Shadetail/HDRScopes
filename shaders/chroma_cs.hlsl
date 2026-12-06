@@ -92,7 +92,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     c = Clamp_scRGB(c);
     float2 p;
     if (!MapPoint(c, p)) return;
-    if (p.x < 0 || p.x >= 1 || p.y < 0 || p.y >= 1) return;
-    uint2 px = uint2(p.x * gSize, p.y * gSize);
+    // Half a cell of tolerance, clamped onto the edge cells: the 100% Rec.709
+    // targets sit exactly on the plot edge at scale 1 (blue at p.x = 1.0), and
+    // a half-float SDR white a hair over its nominal level lands just past it.
+    float2 g = p * gSize;
+    if (!(g.x >= -0.5 && g.x <= gSize + 0.5 && g.y >= -0.5 && g.y <= gSize + 0.5)) return;
+    uint2 px = (uint2)clamp(g, 0.0, gSize - 1.0);
     InterlockedAdd(gAccum[px], 1u);
 }

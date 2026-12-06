@@ -21,7 +21,8 @@ public:
 
 private:
     void DimsFor(const Settings&, int cropW, int cropH,
-                 UINT& graphCols, UINT& bins, UINT& sampleW, UINT& sampleH, UINT& extCols);
+                 UINT& graphCols, UINT& bins, UINT& sampleW, UINT& sampleH,
+                 UINT& extCols, UINT& extRows);
     bool EnsureBins(UINT graphCols, UINT bins, UINT channels, UINT extCols);
     bool EnsureRT(UINT w, UINT h);
     void ReadbackExtents();

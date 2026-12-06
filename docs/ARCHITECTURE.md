@@ -6,7 +6,9 @@ Developer notes for HDRScopes. For user-facing docs see the [README](../README.m
 
 C++20 / DX11 / Dear ImGui (1.90.6, vendored clean in `third_party/imgui`).
 Captures the desktop via DXGI Desktop Duplication as **scRGB FP16** (linear
-Rec.709, 1.0 = 80 nits). Color-conversion HLSL adapted from SKIV's
+Rec.709, 1.0 = 80 nits). An SDR output is captured as 8-bit sRGB and read
+through an `_SRGB` view, so it reaches the scopes linear too, with SDR white
+at 1.0 (80 nits). Color-conversion HLSL adapted from SKIV's
 `colorspaces.hlsli` (MIT, notice retained in the file).
 
 ## Pipeline
@@ -93,6 +95,14 @@ startup).
   target positions are exact (75%/100% amplitudes of the Y'CbCr matrix).
 - Sub-0 (undershoot) RGB excursions clamp to the bottom bin rather than
   rendering below the 0-line.
+- Rotated outputs are not handled: Desktop Duplication delivers the surface
+  unrotated (`DXGI_OUTDUPL_DESC::Rotation` is ignored), so on a portrait
+  monitor the scopes are sideways and regions/probe map to the wrong pixels.
+- An output on a different adapter than the app's D3D device cannot be
+  duplicated (hybrid-GPU laptops); the Source tab says so, but there is no
+  per-adapter device.
+- No device-removed recovery (driver update / GPU reset): the app needs a
+  restart.
 - Protected/DRM content captures black — documented-as-acceptable.
 - SDR signals (SDR desktop, or SDR content on an HDR desktop) read as the
   0–80-nit reference range; supported and documented. Graticule nit labels

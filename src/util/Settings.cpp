@@ -20,7 +20,9 @@ std::wstring ExeDirIni() {
     return p + L"settings.ini";
 }
 
-std::wstring AppDataIni() {
+// create: make the folder too (for saving; a load must not leave an empty
+// folder behind on a portable copy's first run).
+std::wstring AppDataIni(bool create) {
     PWSTR path = nullptr;
     std::wstring dir = L".";
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path))) {
@@ -28,8 +30,29 @@ std::wstring AppDataIni() {
         CoTaskMemFree(path);
     }
     dir += L"\\HDRScopes";
-    CreateDirectoryW(dir.c_str(), nullptr);
+    if (create) CreateDirectoryW(dir.c_str(), nullptr);
     return dir + L"\\settings.ini";
+}
+}
+
+namespace {
+bool FileExists(const std::wstring& p) {
+    const DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Whether Save could write this existing file (opened for writing without
+// touching its contents).
+bool FileWritable(const std::wstring& p) {
+    // The CRT truncates with CREATE_ALWAYS and normal attributes. Windows
+    // rejects that for hidden/system files even when OPEN_EXISTING succeeds.
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) return false;
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
 }
 }
 
@@ -56,8 +79,8 @@ void Settings::Save() const {
     std::ofstream o;
     const std::wstring local = ExeDirIni();
     if (!local.empty()) o.open(local);
-    if (!o) o.open(AppDataIni());
-    if (!o) return;
+    if (!o.is_open()) o.open(AppDataIni(true));
+    if (!o.is_open()) return;
     W(o, "showFps", showFps);
     W(o, "fpsLimit", fpsLimit);
     W(o, "uiFollowSdrWhite", uiFollowSdrWhite);
@@ -140,10 +163,17 @@ void Settings::Save() const {
 }
 
 void Settings::Load() {
+    // Read the file Save writes. A local file that can be read but not
+    // written (the folder was moved under Program Files, or the file is
+    // read-only) makes Save fall back to AppData, so the copy there is the
+    // newer one; the local file then only serves until that copy exists.
     std::ifstream in;
-    const std::wstring local = ExeDirIni();
-    if (!local.empty()) in.open(local);
-    if (!in) in.open(AppDataIni());
+    const std::wstring local = ExeDirIni(), appData = AppDataIni(false);
+    const bool haveLocal = !local.empty() && FileExists(local);
+    const bool preferLocal = haveLocal && (FileWritable(local) || !FileExists(appData));
+    if (preferLocal) in.open(local);
+    if (!in.is_open()) in.open(appData);
+    if (!in.is_open() && haveLocal && !preferLocal) in.open(local);
     if (!in) return;
     KV kv;
     std::string line;

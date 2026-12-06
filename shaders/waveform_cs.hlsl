@@ -18,6 +18,7 @@ cbuffer WaveformCB : register(b0)
     uint gExtentCols, gSampleW, gSampleH, gUseBilinear;
     int  gCropX, gCropY, gCropW, gCropH;
     uint gSrcW, gSrcH, gLowPassRadius, gBlurExtents;   // lowpass radius (samples); blur->extents flag
+    uint gExtentRows, gSeparateExtents, _wp1, _wp2;
 };
 
 Texture2D<float4> gSource    : register(t0); // possibly source-blurred (counts)
@@ -44,16 +45,18 @@ int ValueToBin(float scrgbValue)
 }
 
 // Sample the source at sample-space (u,v), honouring the bilinear/nearest mode.
+// Positions are kept inside the crop region: the low-pass taps of the edge
+// columns reach past it, and must not pull in pixels from outside.
 float3 SampleAt(Texture2D<float4> tex, float u, float v)
 {
     float3 c;
+    float2 crop0 = float2(gCropX, gCropY), cropSize = float2(gCropW, gCropH);
     if (gUseBilinear) {
-        float2 texUV = float2((gCropX + u * gCropW) / gSrcW,
-                              (gCropY + v * gCropH) / gSrcH);
-        c = tex.SampleLevel(gLinear, texUV, 0).rgb;
+        float2 t = clamp(crop0 + float2(u, v) * cropSize, crop0 + 0.5, crop0 + cropSize - 0.5);
+        c = tex.SampleLevel(gLinear, t / float2(gSrcW, gSrcH), 0).rgb;
     } else {
-        int2 src = int2(gCropX + (int)(u * gCropW), gCropY + (int)(v * gCropH));
-        src = clamp(src, int2(0, 0), int2(gSrcW - 1, gSrcH - 1));
+        int2 o = clamp((int2)floor(float2(u, v) * cropSize), int2(0, 0), int2(gCropW - 1, gCropH - 1));
+        int2 src = clamp(int2(gCropX, gCropY) + o, int2(0, 0), int2(gSrcW - 1, gSrcH - 1));
         c = tex.Load(int3(src, 0)).rgb;
     }
     return c;
@@ -74,18 +77,16 @@ void AddExtent(uint extCol, uint ch, int bin)
     InterlockedMax(gExtentsRW[uint2(extCol, 2 * ch + 1)], (uint)bin);
 }
 
-// Supersampled extents: when gExtentCols exceeds the sample grid width, a
-// second dispatch runs this at one thread per EXTENT column so the envelope
-// really is sampled at full column resolution (CSHistogram alone can only
-// populate gSampleW distinct columns). Mirrors CSHistogram's extents source
-// selection (raw vs blurred+low-passed).
+// Supersampled extents run one thread per source pixel. Several source
+// columns can contribute to one extents column on outputs wider than 3840.
 [numthreads(8, 8, 1)]
 void CSExtents(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= gExtentCols || id.y >= gSampleH) return;
+    if (id.x >= (uint)gCropW || id.y >= gExtentRows) return;
 
-    float u = (id.x + 0.5) / gExtentCols;
-    float v = (id.y + 0.5) / gSampleH;
+    float u = (id.x + 0.5) / gCropW;
+    float v = (id.y + 0.5) / gExtentRows;
+    uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
 
     float3 cExt;
     if (gBlurExtents == 0u) {
@@ -106,11 +107,11 @@ void CSExtents(uint3 id : SV_DispatchThreadID)
     }
 
     if (gMode == 0) {
-        AddExtent(id.x, 0, ValueToBin(ScrgbLuminance(cExt)));
+        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(cExt)));
     } else {
-        AddExtent(id.x, 0, ValueToBin(cExt.r));
-        AddExtent(id.x, 1, ValueToBin(cExt.g));
-        AddExtent(id.x, 2, ValueToBin(cExt.b));
+        AddExtent(extCol, 0, ValueToBin(cExt.r));
+        AddExtent(extCol, 1, ValueToBin(cExt.g));
+        AddExtent(extCol, 2, ValueToBin(cExt.b));
     }
 }
 
@@ -136,11 +137,7 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
     }
     c = Clamp_scRGB(c);
 
-    // Extents source: the raw (unblurred) signal unless blur should affect them.
-    float3 cExt = (gBlurExtents == 0u) ? Clamp_scRGB(SampleAt(gSourceRaw, u, v)) : c;
-
     uint col    = min((uint)(u * gGraphCols),  gGraphCols - 1);
-    uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
 
     if (gMode == 0) {
         int bin = ValueToBin(ScrgbLuminance(c));
@@ -153,11 +150,20 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
         InterlockedAdd(gColorRW[uint2(col, 0u * gBins + (uint)bin)], q.r);
         InterlockedAdd(gColorRW[uint2(col, 1u * gBins + (uint)bin)], q.g);
         InterlockedAdd(gColorRW[uint2(col, 2u * gBins + (uint)bin)], q.b);
-        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(cExt)));
     } else {
         AddCount(col, 0, ValueToBin(c.r));
         AddCount(col, 1, ValueToBin(c.g));
         AddCount(col, 2, ValueToBin(c.b));
+    }
+
+    // A coarse, interpolated sample can belong to a different source
+    // column. Only the full-resolution pass may update extents in that case.
+    if (gSeparateExtents) return;
+    uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
+    float3 cExt = (gBlurExtents == 0u) ? Clamp_scRGB(SampleAt(gSourceRaw, u, v)) : c;
+    if (gMode == 0) {
+        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(cExt)));
+    } else {
         AddExtent(extCol, 0, ValueToBin(cExt.r));
         AddExtent(extCol, 1, ValueToBin(cExt.g));
         AddExtent(extCol, 2, ValueToBin(cExt.b));

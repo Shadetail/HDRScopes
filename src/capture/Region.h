@@ -4,6 +4,8 @@
 #pragma once
 
 #include "util/Common.h"
+#include <dwmapi.h>
+#include <algorithm>
 
 enum class RegionMode { FullOutput, Window, DragRect };
 
@@ -19,23 +21,24 @@ struct Region {
                         int& outX, int& outY, int& outW, int& outH) const {
         RECT r = desktopRect;
         if (mode == RegionMode::Window && targetWindow && IsWindow(targetWindow)) {
-            GetWindowRect(targetWindow, &r);
+            // The visible frame. GetWindowRect also covers the invisible
+            // resize borders of a Windows 10/11 window, several pixels of
+            // whatever lies behind it on the left, right and bottom.
+            if (FAILED(DwmGetWindowAttribute(targetWindow, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
+                GetWindowRect(targetWindow, &r);
         }
         if (mode == RegionMode::FullOutput) {
             outX = 0; outY = 0; outW = (int)texW; outH = (int)texH;
             return texW > 0 && texH > 0;
         }
-        // Translate desktop-space rect into capture-texture space.
-        int x = r.left   - outputDesktopRect.left;
-        int y = r.top    - outputDesktopRect.top;
-        int w = r.right  - r.left;
-        int h = r.bottom - r.top;
-        // Clamp to texture bounds.
-        if (x < 0) { w += x; x = 0; }
-        if (y < 0) { h += y; y = 0; }
-        if (x + w > (int)texW) w = (int)texW - x;
-        if (y + h > (int)texH) h = (int)texH - y;
-        outX = x; outY = y; outW = w; outH = h;
-        return w > 0 && h > 0;
+        // Translate the desktop-space rect into capture-texture space and
+        // intersect it with the texture (64-bit: a typed rect can be anything).
+        const long long x0 = std::max(0LL, (long long)r.left - outputDesktopRect.left);
+        const long long y0 = std::max(0LL, (long long)r.top  - outputDesktopRect.top);
+        const long long x1 = std::min((long long)texW, (long long)r.right  - outputDesktopRect.left);
+        const long long y1 = std::min((long long)texH, (long long)r.bottom - outputDesktopRect.top);
+        if (x1 <= x0 || y1 <= y0) { outX = outY = outW = outH = 0; return false; }
+        outX = (int)x0; outY = (int)y0; outW = (int)(x1 - x0); outH = (int)(y1 - y0);
+        return true;
     }
 };

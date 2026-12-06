@@ -24,7 +24,7 @@ struct PickState {
     RECT          output{};
     int           w = 0, h = 0;
     ImGuiContext* ctx = nullptr;   // set only while the ImGui backends are live
-    bool          dragging = false, done = false, ok = false;
+    bool          dragging = false, rightDown = false, done = false, ok = false;
     POINT         start{}, cur{};
 };
 static PickState* g_ps = nullptr;
@@ -80,6 +80,16 @@ static LRESULT CALLBACK PickProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_RBUTTONDOWN:
+        s->rightDown = true;
+        return 0;
+    case WM_RBUTTONUP:
+        // Cancel on the release, not the press: closing on the press would
+        // hand the release to whatever lies underneath (its context menu).
+        if (s->rightDown) { s->ok = false; s->done = true; }
+        return 0;
+    case WM_CLOSE:
+        // Alt+F4 cancels. DefWindowProc would destroy the window under the
+        // modal loop, which then never ends - with the app window hidden.
         s->ok = false; s->done = true;
         return 0;
     case WM_KEYDOWN:
@@ -161,8 +171,8 @@ static bool CreateSwapchain(Gfx& g, HWND hwnd, int w, int h) {
 // Copies the capture texture so the preview stays frozen while the live
 // capture keeps running. 8-bit captures are sRGB-encoded, and the ImGui shader
 // would feed them to the linear scRGB chain as-is (washed out), so the copy is
-// typeless (CopyResource stays legal from the UNORM source) and viewed as
-// *_SRGB so sampling linearizes. Float captures are already scRGB.
+// typeless like CaptureSource's own texture and viewed as *_SRGB so sampling
+// linearizes. Float captures are already scRGB.
 static bool FreezeFrame(Gfx& g, ID3D11ShaderResourceView* srv, int w, int h) {
     ComPtr<ID3D11Resource> res;
     srv->GetResource(&res);
@@ -181,8 +191,10 @@ static bool FreezeFrame(Gfx& g, ID3D11ShaderResourceView* srv, int w, int h) {
     DXGI_FORMAT texFmt = td.Format, viewFmt = td.Format;
     switch (td.Format) {
     case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
         texFmt = DXGI_FORMAT_B8G8R8A8_TYPELESS; viewFmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; break;
     case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
         texFmt = DXGI_FORMAT_R8G8B8A8_TYPELESS; viewFmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; break;
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
     case DXGI_FORMAT_R32G32B32A32_FLOAT:

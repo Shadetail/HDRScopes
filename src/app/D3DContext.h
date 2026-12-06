@@ -12,7 +12,8 @@ class D3DContext {
 public:
     bool Init(HWND hwnd);
     void Resize(UINT w, UINT h);
-    void Present(bool vsync);
+    // testOnly checks presentation status without submitting a frame.
+    HRESULT Present(bool vsync, bool testOnly = false);
     void Shutdown();
 
     ID3D11Device*         Device()  const { return device_.Get(); }

@@ -1,6 +1,7 @@
 // Renders the chroma accumulation grid. Colorize tints each point by its hue
 // (vectorscope) or by the chromaticity's approximate sRGB colour (CIE).
 #include "colorspaces.hlsli"
+#include "cell_range.hlsli"
 
 cbuffer GCB : register(b0)
 {
@@ -19,6 +20,18 @@ uint MaxCount(int2 c, int rad)
     for (int dy = -rad; dy <= rad; ++dy)
     for (int dx = -rad; dx <= rad; ++dx) {
         int2 q = clamp(c + int2(dx, dy), int2(0, 0), int2(gSize - 1, gSize - 1));
+        m = max(m, gAccum.Load(int3(q, 0)));
+    }
+    return m;
+}
+
+// Max accumulation count over the grid cells [lo - rad, hi + rad].
+uint MaxCountBox(int2 lo, int2 hi, int rad)
+{
+    uint m = 0;
+    for (int y = lo.y - rad; y <= hi.y + rad; ++y)
+    for (int x = lo.x - rad; x <= hi.x + rad; ++x) {
+        int2 q = clamp(int2(x, y), int2(0, 0), int2(gSize - 1, gSize - 1));
         m = max(m, gAccum.Load(int3(q, 0)));
     }
     return m;
@@ -80,11 +93,26 @@ float4 PSMain(VSOut i) : SV_Target
 {
     // Apply the pan/zoom transform (sampled_uv = off + screen_uv * scale).
     float2 uv = float2(gUVOffX, gUVOffY) + i.uv * float2(gUVScaleX, gUVScaleY);
+    // This pixel's size in grid cells (taken before any branch). The target is
+    // shown through a 2x2 filter: at r target pixels per panel pixel that skips
+    // r - 2 texels between taps, so above 2x a cell must show in r - 1
+    // neighboring pixels to be sure of landing on a tap.
+    float2 foot = max(float2(gSSX, gSSY) - 1.0, 1.0);
+    float2 w = float2(gUVScaleX, gUVScaleY) * gSize * foot / float2(gRTW, gRTH);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return float4(0, 0, 0, 1);
-    int2 px = int2(uv.x * gSize, uv.y * gSize);
+    float2 g = uv * gSize;
+    // The grid cells this pixel stands for: the one under its centre, or, when
+    // it is larger than a cell (a plot smaller than the grid), every cell whose
+    // centre it contains - so no populated cell goes undrawn. Capped at 8.
+    precise float2 xEdges = (gUVOffX + PixelEdges(i.pos.x, gRTW, foot.x) * gUVScaleX) * gSize - 0.5;
+    precise float2 yEdges = (gUVOffY + PixelEdges(i.pos.y, gRTH, foot.y) * gUVScaleY) * gSize - 0.5;
+    int2 c0, c1;
+    CellRange(g.x, w.x, xEdges, false, (int)gSize, c0.x, c1.x);
+    CellRange(g.y, w.y, yEdges, false, (int)gSize, c0.y, c1.y);
+    c1 = min(c1, c0 + 7);
     // Dilate by gDotRadius px in grid space so points are visible (size adjustable).
     int R = (int)(gDotRadius + 0.5);
-    uint count = MaxCount(px, R);
+    uint count = MaxCountBox(c0, c1, R);
     float a = saturate(1.0 - exp(-(float)count * gGain));
 
     float3 rgb = float3(0, 0, 0);

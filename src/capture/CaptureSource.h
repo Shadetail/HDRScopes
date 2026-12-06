@@ -9,6 +9,8 @@
 //
 // On an HDR output the captured surface is scRGB FP16 (linear, Rec.709
 // primaries, 1.0 = 80 nits) — exactly what the color math downstream assumes.
+// An SDR output is captured as 8-bit sRGB and exposed through an *_SRGB view,
+// so reads come out linear too, with SDR white at 1.0.
 #pragma once
 
 #include "util/Common.h"
@@ -30,16 +32,17 @@ public:
     void Shutdown();
 
     ID3D11ShaderResourceView* SRV() const { return srv_.Get(); }
-    UINT Width()  const { return width_; }
-    UINT Height() const { return height_; }
+    UINT Width()  const { return hasFrame_ ? width_ : 0; }
+    UINT Height() const { return hasFrame_ ? height_ : 0; }
     RECT DesktopRect() const { return desktopRect_; }
     std::wstring DeviceName() const { return outDesc_.DeviceName; }
     int  OutputIndex() const { return curOutputIndex_; }
     bool IsHDR() const { return isHDR_; }
     DXGI_FORMAT Format() const { return format_; }
     bool HasFrame() const { return hasFrame_; }
-    // A duplicator exists for the selected output. After a failed retarget the
-    // previous output's frame is still held (HasFrame stays true) but not live.
+    // A duplicator exists for the selected output. False after a retarget to an
+    // output that can't be duplicated (HasFrame is false then too), and for a
+    // moment while the duplicator is rebuilt after a display change.
     bool IsLive() const { return dup_ != nullptr; }
     // Bumps each time a new desktop frame is copied (cursor-only updates don't
     // count), so callers can tell a genuinely fresh frame from a reused one.
@@ -50,7 +53,8 @@ public:
     static std::vector<OutputInfo> EnumerateOutputs();
 
 private:
-    bool SelectOutput(POINT pt, int explicitIndex);
+    bool SelectOutput(POINT pt, int explicitIndex, const wchar_t* deviceName = nullptr);
+    bool RefreshOutput();
     bool CreateDuplicator();
     void ReleaseDuplicator();
     bool EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt);
@@ -71,6 +75,8 @@ private:
     bool  hasFrame_ = false;
     bool  frameHeld_ = false;
     UINT64 frameSerial_ = 0;
-    int   curOutputIndex_ = 0;
+    int   curOutputIndex_ = -1;
+    POINT requestedPoint_ = {};
+    int   requestedIndex_ = -1;
     ULONGLONG lastDupAttemptMs_ = 0;
 };

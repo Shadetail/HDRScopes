@@ -14,6 +14,7 @@
 #include "util/UiKit.h"
 #include "util/UiFonts.h"
 #include "util/UpdateCheck.h"
+#include "util/ShaderCompiler.h"
 #include "app/D3DContext.h"
 #include "capture/CaptureSource.h"
 #include "capture/Region.h"
@@ -34,7 +35,9 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <timeapi.h>
+#include <wtsapi32.h>
 #include <algorithm>
+#include <climits>
 
 // Widen the narrow HDRSCOPES_VERSION macro from CMake for the window title.
 #define HS_WIDEN2(x) L##x
@@ -76,6 +79,8 @@ ScopePanel    g_panels[4];
 HWND          g_hwnd = nullptr;
 int           g_lastCropW = 0, g_lastCropH = 0; // for the quality readout
 bool          g_resize = false; UINT g_resizeW = 0, g_resizeH = 0;
+bool          g_wasMaximized = false;
+bool          g_sessionLocked = false, g_sessionNotifications = false;
 bool          g_showControls = false;
 float         g_sdrWhiteNits = 200.0f;    // captured monitor (scope math)
 float         g_uiSdrWhiteNits = 200.0f;  // window's monitor (UI brightness)
@@ -183,11 +188,47 @@ static void ApplyUiScale(float s) {
     ImGui::GetStyle() = st;
 }
 
+// Record the window's placement in g_set. Must run while the window exists:
+// by the time the message loop sees WM_QUIT it is destroyed, and
+// GetWindowPlacement fails.
+static void CaptureWindowPlacement(HWND hwnd) {
+    WINDOWPLACEMENT wpl = { sizeof(wpl) };
+    if (!GetWindowPlacement(hwnd, &wpl)) return;
+    // rcNormalPosition is in workspace coordinates (relative to the monitor's
+    // work area); the restore goes through CreateWindowEx, which takes screen
+    // coordinates. They differ when a taskbar is docked at the top or left.
+    RECT r = wpl.rcNormalPosition;
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+        OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+    g_set.wndL = r.left; g_set.wndT = r.top; g_set.wndR = r.right; g_set.wndB = r.bottom;
+    // A window closed while minimized comes back the way it would have been restored.
+    const bool maximized = wpl.showCmd == SW_SHOWMAXIMIZED ||
+                           (wpl.showCmd == SW_SHOWMINIMIZED &&
+                            (g_wasMaximized || (wpl.flags & WPF_RESTORETOMAXIMIZED)));
+    g_set.wndShow = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+}
+
 static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
     case WM_SIZE:
+        if (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) g_wasMaximized = wp == SIZE_MAXIMIZED;
         if (wp != SIZE_MINIMIZED) { g_resize = true; g_resizeW = (UINT)LOWORD(lp); g_resizeH = (UINT)HIWORD(lp); }
+        return 0;
+    case WM_WTSSESSION_CHANGE:
+        if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_UNLOCK) g_sessionLocked = wp == WTS_SESSION_LOCK;
+        return 0;
+    case WM_SYSCOMMAND:
+        // A bare Alt or F10 tap would put the window into keyboard menu mode,
+        // a modal loop inside DefWindowProc that stops the scopes until the
+        // next key or click. Alt+Space (lp = ' ') still opens the window menu.
+        if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0;
+        break;
+    case WM_ENDSESSION:
+        // Shutdown, restart or sign-out ends the process without WM_CLOSE or
+        // WM_QUIT, so the save after the message loop never runs.
+        if (wp) { CaptureWindowPlacement(hwnd); g_set.Save(); }
         return 0;
     case WM_DPICHANGED: {
         // Per-monitor-v2 windows must rescale themselves; adopt the suggested
@@ -198,7 +239,9 @@ static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        if (g_sessionNotifications) WTSUnRegisterSessionNotification(hwnd);
+        CaptureWindowPlacement(hwnd); PostQuitMessage(0); return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
 }
@@ -270,11 +313,20 @@ static void ScopePickerChip(int i, ImVec2 pos, bool selected) {
 // edge (see the main loop).
 static const float kSidebarW = 348.0f;  // 1x px
 
+// A topology change can renumber the selected display during acquisition.
+static bool AcquireCaptureFrame(UINT timeoutMs = 8) {
+    const int previousIndex = g_capture.OutputIndex();
+    const bool ready = g_capture.AcquireFrame(timeoutMs);
+    if (previousIndex >= 0 && g_set.outputIndex == previousIndex && g_capture.OutputIndex() >= 0)
+        g_set.outputIndex = g_capture.OutputIndex();
+    return ready;
+}
+
 static void SettingsSourceTab() {
     const float u = UiScale();
     ui::Section("Capture");
     auto outs = CaptureSource::EnumerateOutputs();
-    int cur = g_capture.OutputIndex();
+    const std::wstring currentName = g_capture.DeviceName();
     // Named by Windows' own display number (the digits of the DISPLAYn device
     // name), so it matches Settings > Display; the output index is the fallback.
     auto outLabel = [](const CaptureSource::OutputInfo& o, char* b, size_t n) {
@@ -284,12 +336,12 @@ static void SettingsSourceTab() {
         snprintf(b, n, "%d  \xC2\xB7  %d \xC3\x97 %d  \xC2\xB7  %s", num, o.rect.right - o.rect.left, o.rect.bottom - o.rect.top, o.hdr ? "HDR" : "SDR");
     };
     char preview[128] = "None";
-    for (auto& o : outs) if (o.index == cur) outLabel(o, preview, sizeof(preview));
+    for (auto& o : outs) if (o.name == currentName) outLabel(o, preview, sizeof(preview));
     ui::BeginRow("Display");
     if (ui::BeginCombo("##monitor", preview)) {
         for (auto& o : outs) {
             char b[128]; outLabel(o, b, sizeof(b));
-            if (ui::ComboItem(b, o.index == cur)) { g_capture.RetargetToIndex(o.index); g_set.outputIndex = o.index; }
+            if (ui::ComboItem(b, o.name == currentName)) { g_capture.RetargetToIndex(o.index); g_set.outputIndex = o.index; }
         }
         ui::EndCombo();
     }
@@ -299,6 +351,9 @@ static void SettingsSourceTab() {
     snprintf(info, sizeof(info), "Captured: %u \xC3\x97 %u %s  \xC2\xB7  SDR white: %.0f nits",
              g_capture.Width(), g_capture.Height(), g_capture.IsHDR() ? "HDR scRGB" : "SDR", g_sdrWhiteNits);
     ui::Hint(info);
+    if (!g_capture.IsLive())
+        ui::Hint("Capture of this display is unavailable right now. A display connected "
+                 "to a different GPU than the one HDRScopes runs on can't be captured.");
 
     static const char* kRegion[] = { "Full", "Window", "Rect" };
     static const char* kRegionTips[] = {
@@ -309,8 +364,6 @@ static void SettingsSourceTab() {
 
     if (ui::Button("Select region on screen\xE2\x80\xA6", ImVec2(-FLT_MIN, 0.0f))) {
         g_pickArmUntil = 0;  // the modal rectangle picker takes over the cursor
-        RECT outRect = g_capture.DesktopRect();
-        if (outRect.right <= outRect.left) outRect = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
         ShowWindow(g_hwnd, SW_HIDE);
         // The picker freezes the live capture, so wait for DWM to compose
         // the desktop without our window: the first fresh frame after the
@@ -319,9 +372,11 @@ static void SettingsSourceTab() {
         const UINT64 serial0 = g_capture.FrameSerial();
         const ULONGLONG t0 = GetTickCount64();
         while (GetTickCount64() - t0 < 200 && g_capture.FrameSerial() < serial0 + 2) {
-            g_capture.AcquireFrame(8);
+            AcquireCaptureFrame(8);
             Sleep(4);
         }
+        RECT outRect = g_capture.DesktopRect();
+        if (outRect.right <= outRect.left) outRect = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
         regionpicker::Source src;
         src.device = g_d3d.Device();
         src.appWindow = g_hwnd;
@@ -699,10 +754,15 @@ static void DrawUpdateNotice(float centerX) {
 // sRGB-encode an SDR-normalized linear value to an 8-bit string ("255+" if HDR).
 static void Sdr8(float scrgb, float sdrNorm, char* out, size_t n) {
     float v = scrgb / (sdrNorm > 1e-4f ? sdrNorm : 1.0f);
-    if (v > 1.0f) { snprintf(out, n, "255+"); return; }
+    if (!(v < 2.0f)) { snprintf(out, n, "255+"); return; }  // far above white (or not a number)
     if (v < 0.0f) v = 0.0f;
     float e = (v <= 0.0031308f) ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
-    snprintf(out, n, "%d", (int)(e * 255.0f + 0.5f));
+    // "Above SDR white" is decided on the rounded code value: most SDR-white
+    // levels are not exactly representable in the capture's half floats, so
+    // plain white can sit a hair over 1.0 and must still read 255.
+    const int code = (int)(e * 255.0f + 0.5f);
+    if (code > 255) { snprintf(out, n, "255+"); return; }
+    snprintf(out, n, "%d", code);
 }
 
 struct ControlRect { ImVec2 min, max; };
@@ -968,6 +1028,15 @@ static void LayoutRects(ImVec2 p0, ImVec2 p1, int count, bool stacked, float spl
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // Without its shaders the app would come up with empty scopes and no
+    // explanation - typically the exe was run straight out of the zip.
+    if (!shader::Available()) {
+        MessageBoxW(nullptr,
+                    L"HDRScopes can't find its \"shaders\" folder.\n\n"
+                    L"Extract the whole zip and run HDRScopes.exe from the extracted folder.",
+                    L"HDRScopes", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     g_set.Load();
     if (g_set.checkForUpdates) updatecheck::StartAsync();
 
@@ -981,8 +1050,43 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     const float sysScale = (float)GetDpiForSystem() / 96.0f;
     int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;
     int ww = (int)(1440 * sysScale), wh = (int)(900 * sysScale);
-    if (g_set.wndR > g_set.wndL && g_set.wndB > g_set.wndT) {
-        wx = g_set.wndL; wy = g_set.wndT; ww = g_set.wndR - g_set.wndL; wh = g_set.wndB - g_set.wndT;
+    // The saved placement, while its title bar is still on an attached
+    // monitor (the one it was on may have been unplugged since).
+    bool restored = false;
+    const long long savedW = (long long)g_set.wndR - g_set.wndL, savedH = (long long)g_set.wndB - g_set.wndT;
+    if (savedW > 0 && savedW <= INT_MAX && savedH > 0 && savedH <= INT_MAX) {
+        RECT saved = { g_set.wndL, g_set.wndT, g_set.wndR, g_set.wndB };
+        const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromRect(&saved, MONITOR_DEFAULTTONEAREST));
+        const UINT dpi = (UINT)std::lround(96 * scale);
+        const int border = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        RECT title = saved;
+        title.top += (LONG)std::min<long long>(savedH, border);
+        title.bottom = (LONG)std::min((long long)saved.bottom, (long long)title.top + GetSystemMetricsForDpi(SM_CYCAPTION, dpi));
+        struct TitleCheck { RECT rect; LONG minWidth; bool visible; } check{ title, (LONG)(64 * scale), false };
+        EnumDisplayMonitors(nullptr, &title, [](HMONITOR mon, HDC, LPRECT, LPARAM param) -> BOOL {
+            auto& check = *reinterpret_cast<TitleCheck*>(param);
+            MONITORINFO mi = { sizeof(mi) };
+            RECT vis;
+            if (GetMonitorInfoW(mon, &mi) && IntersectRect(&vis, &check.rect, &mi.rcWork) &&
+                vis.right - vis.left >= check.minWidth) check.visible = true;
+            return !check.visible;
+        }, reinterpret_cast<LPARAM>(&check));
+        if (check.visible) {
+            wx = saved.left; wy = saved.top; ww = (int)savedW; wh = (int)savedH;
+            restored = true;
+        }
+    }
+    if (!restored) {
+        // The default size can exceed a small or heavily scaled primary screen
+        // (1920x1080 at 125% is 1800x1125): fit it to the work area.
+        RECT wa;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+            const int waW = wa.right - wa.left, waH = wa.bottom - wa.top;
+            if (ww > waW || wh > waH) {
+                ww = std::min(ww, waW); wh = std::min(wh, waH);
+                wx = wa.left + (waW - ww) / 2; wy = wa.top + (waH - wh) / 2;
+            }
+        }
     }
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName,
         L"HDRScopes " HS_WIDEN(HDRSCOPES_VERSION), WS_OVERLAPPEDWINDOW,
@@ -1019,6 +1123,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     if (g_set.outputIndex >= 0) g_capture.RetargetToIndex(g_set.outputIndex);
     for (auto& p : g_panels) p.Init(g_d3d.Device());
 
+    // Lock/unlock arrive as WM_WTSSESSION_CHANGE. (The state at launch is not
+    // queried: a wrong "locked" would leave the app idle until the next unlock.)
+    g_sessionNotifications = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE;
     ShowWindow(hwnd, g_set.wndShow == SW_MAXIMIZE ? SW_MAXIMIZE : SW_SHOW);
     UpdateWindow(hwnd);
     timeBeginPeriod(1);
@@ -1026,6 +1133,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     LARGE_INTEGER freq; QueryPerformanceFrequency(&freq);
     LARGE_INTEGER prev; QueryPerformanceCounter(&prev);
 
+    bool occluded = false;  // the last Present reported DXGI_STATUS_OCCLUDED
+    int whiteOutputIndex = -1;
+    bool whiteOutputHDR = false;
     bool running = true;
     while (running) {
         MSG msg;
@@ -1054,26 +1164,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // the app window is on (they can differ on a mixed-HDR multi-monitor setup).
         ULONGLONG now = GetTickCount64();
         FinishWindowPick(now);
-        if (now - g_lastSdrQuery > 1000) {
-            std::wstring capDev = g_capture.DeviceName();
-            g_sdrWhiteNits = capDev.empty() ? sdrwhite::QueryPrimaryNits(200.0f)
-                                            : sdrwhite::QueryNits(capDev.c_str(), 200.0f);
-            MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
-            if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
-                g_uiSdrWhiteNits = sdrwhite::QueryNits(mi.szDevice, 200.0f);
-            g_lastSdrQuery = now;
-        }
-        float uiB = (g_d3d.IsHDR() && g_set.uiFollowSdrWhite) ? (g_uiSdrWhiteNits / 80.0f) : 1.0f;
-        ImGui_ImplDX11_SetUIBrightness(uiB);
 
-        UpdateTitleBar();
+        // Flip-model Present does not reliably report occlusion. Minimize
+        // and session lock have independent Win32 signals.
+        if (IsIconic(hwnd) || g_sessionLocked) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            QueryPerformanceCounter(&prev);
+            continue;
+        }
+        if (occluded) {
+            if (g_d3d.Present(false, true) == DXGI_STATUS_OCCLUDED) { Sleep(50); continue; }
+            occluded = false;
+            QueryPerformanceCounter(&prev);
+        }
 
         // ---- Source ----
         ID3D11ShaderResourceView* srcSRV = nullptr; UINT srcW = 0, srcH = 0; RECT outRect = {};
         bool usingTest = g_set.debugShowTestPattern && g_set.useTestPattern;
         if (usingTest) { g_test.Generate(); srcSRV = g_test.SRV(); srcW = g_test.Width(); srcH = g_test.Height(); outRect = { 0,0,(LONG)srcW,(LONG)srcH }; }
         else {
-            if (g_capture.AcquireFrame()) {
+            if (AcquireCaptureFrame()) {
                 srcSRV = g_capture.SRV();
                 srcW = g_capture.Width();
                 srcH = g_capture.Height();
@@ -1081,10 +1191,33 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             outRect = g_capture.DesktopRect();
         }
 
+        // AcquireFrame can rediscover a moved output or an HDR mode change.
+        if (now - g_lastSdrQuery > 1000 || whiteOutputIndex != g_capture.OutputIndex() || whiteOutputHDR != g_capture.IsHDR()) {
+            whiteOutputIndex = g_capture.OutputIndex();
+            whiteOutputHDR = g_capture.IsHDR();
+            // An SDR output is captured as 8-bit sRGB and linearized so that
+            // 1.0 is its white: by the scRGB convention that is 80 nits,
+            // whatever the query returns for a display with HDR off.
+            const std::wstring capDev = g_capture.DeviceName();
+            g_sdrWhiteNits = capDev.empty() ? sdrwhite::QueryPrimaryNits(200.0f)
+                           : whiteOutputHDR ? sdrwhite::QueryNits(capDev.c_str(), 200.0f) : 80.0f;
+            MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+                g_uiSdrWhiteNits = sdrwhite::QueryNits(mi.szDevice, 200.0f);
+            g_lastSdrQuery = now;
+        }
+        float uiB = (g_d3d.IsHDR() && g_set.uiFollowSdrWhite) ? (g_uiSdrWhiteNits / 80.0f) : 1.0f;
+        ImGui_ImplDX11_SetUIBrightness(uiB);
+        UpdateTitleBar();
+
         // ---- Region crop ----
         Region region; region.mode = (RegionMode)g_set.regionMode;
         if (g_set.regionMode == 1) region.targetWindow = PickedWindowAlive() ? g_pickedWindow : nullptr;
-        else if (g_set.regionMode == 2) region.desktopRect = { g_set.dragRect[0], g_set.dragRect[1], g_set.dragRect[0] + g_set.dragRect[2], g_set.dragRect[1] + g_set.dragRect[3] };
+        else if (g_set.regionMode == 2) {
+            // (64-bit sum: the fields are typed freely, and left + width must not wrap)
+            auto edge = [](int origin, int size) { return (LONG)std::clamp((long long)origin + size, (long long)LONG_MIN, (long long)LONG_MAX); };
+            region.desktopRect = { g_set.dragRect[0], g_set.dragRect[1], edge(g_set.dragRect[0], g_set.dragRect[2]), edge(g_set.dragRect[1], g_set.dragRect[3]) };
+        }
         int cx = 0, cy = 0, cw = (int)srcW, ch = (int)srcH;
         if (!(usingTest || g_set.regionMode == 0))
             if (!region.ResolveToTexel(outRect, srcW, srcH, cx, cy, cw, ch)) { cx = cy = 0; cw = srcW; ch = srcH; }
@@ -1094,7 +1227,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // still reads the original pixels for an accurate readout).
         ID3D11ShaderResourceView* scopeSRV = srcSRV;
         if (srcSRV && g_set.sourceBlur > 0.05f)
-            scopeSRV = g_blur.Apply(srcSRV, srcW, srcH, g_set.sourceBlur);
+            scopeSRV = g_blur.Apply(srcSRV, srcW, srcH, g_set.sourceBlur, cx, cy, cw, ch);
 
         ScopeInput input; input.srcSRV = scopeSRV; input.rawSRV = srcSRV; input.srcW = srcW; input.srcH = srcH;
         input.cropX = cx; input.cropY = cy; input.cropW = cw; input.cropH = ch;
@@ -1393,11 +1526,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         // When the sleep-based limiter is active it owns pacing, so present
         // unsynced; otherwise vsync.
-        g_d3d.Present(g_set.fpsLimit == 0);
+        occluded = g_d3d.Present(g_set.fpsLimit == 0) == DXGI_STATUS_OCCLUDED;
 
-        // FPS limiter.
-        if (g_set.fpsLimit > 0) {
-            double target = 1.0 / g_set.fpsLimit;
+        // FPS limiter. While a number is being typed it applies digit by
+        // digit ("1" on the way to "144"), so a floor keeps the UI responsive
+        // until the entry is finished.
+        int fpsLimit = g_set.fpsLimit;
+        if (fpsLimit > 0 && ImGui::GetIO().WantTextInput) fpsLimit = std::max(fpsLimit, 30);
+        if (fpsLimit > 0) {
+            double target = 1.0 / fpsLimit;
             for (;;) {
                 LARGE_INTEGER c; QueryPerformanceCounter(&c);
                 double elapsed = double(c.QuadPart - prev.QuadPart) / freq.QuadPart;
@@ -1412,13 +1549,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     timeEndPeriod(1);
 
-    // Save window placement + settings.
-    WINDOWPLACEMENT wpl = { sizeof(wpl) };
-    if (GetWindowPlacement(hwnd, &wpl)) {
-        g_set.wndL = wpl.rcNormalPosition.left; g_set.wndT = wpl.rcNormalPosition.top;
-        g_set.wndR = wpl.rcNormalPosition.right; g_set.wndB = wpl.rcNormalPosition.bottom;
-        g_set.wndShow = wpl.showCmd;
-    }
+    // Save settings (the window placement was recorded in WM_DESTROY).
     g_set.Save();
 
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
