@@ -7,10 +7,11 @@ class HistogramScope : public IScope {
 public:
     const char* Name() const override { return "Histogram"; }
     bool Init(ID3D11Device*) override;
-    // Left: the row letters' gutter. Right: half the last axis label. Bottom:
-    // the axis labels. The top runs under the panel's floating controls, but
-    // not under the readout: the tallest bars reach the top of their row.
-    Margins GetMargins(const Settings&) const override { return { kGutter, 14.0f, 10.0f, 30.0f, kControlsRow }; }
+    // Left: the row letters' gutter. Right: most of half the last axis label
+    // (which is nudged to stay inside the panel). Bottom: the axis labels. The
+    // top runs under the panel's floating controls, but not under the
+    // readout: the tallest bars reach the top of their row.
+    Margins GetMargins(const Settings&) const override { return { kGutter, kMarginR, 10.0f, 30.0f, kControlsRow }; }
     void Compute(const ScopeInput&, const Settings&) override;
     void Render(UINT outW, UINT outH, const ScopeFrame&, const Settings&) override;
     ID3D11ShaderResourceView* Result() const override { return rtSRV_.Get(); }
@@ -19,7 +20,7 @@ public:
     void Shutdown() override;
 
 private:
-    static constexpr float kGutter = 28.0f;  // 1x px
+    static constexpr float kGutter = 28.0f, kMarginR = 8.0f;  // 1x px
     bool EnsureRT(UINT w, UINT h);
     float NitsToScreenX(double nits, const ScopeFrame&, const Settings&) const;
     double ScreenXToNits(float x, const ScopeFrame&, const Settings&) const;

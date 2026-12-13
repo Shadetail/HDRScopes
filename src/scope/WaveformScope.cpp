@@ -50,9 +50,10 @@ bool WaveformScope::Init(ID3D11Device* dev) {
 }
 
 Margins WaveformScope::GetMargins(const Settings&) const {
-    // A left margin (room for nit labels) and just enough on top for the 10k
-    // label to sit centered on its line; the graph is flush right and bottom.
-    return { 40.0f, 0.0f, 10.0f, 0.0f };
+    // A left margin (the nit labels, a few px in from the panel's edge, and
+    // their ticks) and just enough on top for the 10k label to sit centered
+    // on its line; the graph is flush right and bottom.
+    return { 34.0f, 0.0f, 10.0f, 0.0f };
 }
 
 void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,

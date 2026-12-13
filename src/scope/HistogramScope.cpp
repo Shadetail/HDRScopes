@@ -162,7 +162,10 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         char lab[16];
         if (dec >= 1000.0) snprintf(lab, sizeof(lab), "%gk", dec / 1000.0); else snprintf(lab, sizeof(lab), "%g", dec);
         ImVec2 ts = ImGui::CalcTextSize(lab);
-        dl->AddText(ImVec2(x - ts.x * 0.5f, bot + 8.0f * u), colText, lab);
+        // Centered on its line, but inside the panel: the right margin is
+        // narrower than half of "10k".
+        const float lx = std::min(x - ts.x * 0.5f, right + (kMarginR - 2.0f) * u - ts.x);
+        dl->AddText(ImVec2(lx, bot + 8.0f * u), colText, lab);
     }
     // Axis unit, at the start of the label row (it fills the gutter's width).
     {
