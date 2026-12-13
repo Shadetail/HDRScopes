@@ -15,6 +15,8 @@ public:
     bool Init(ID3D11Device* device);
     bool Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
               int x, int y, float outRGB[3]);
+    // Forget the in-flight samples (the source went away or was replaced).
+    void Reset() { pending_[0] = pending_[1] = false; haveLast_ = false; }
     void Shutdown();
 
 private:

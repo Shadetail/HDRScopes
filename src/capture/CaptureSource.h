@@ -32,6 +32,7 @@ public:
     // Never blocks longer than ~timeoutMs.
     bool AcquireFrame(UINT timeoutMs = 8);
 
+    void InvalidateOutput() { ReleaseDuplicator(); }
     void Shutdown();
 
     ID3D11ShaderResourceView* SRV() const { return srv_.Get(); }

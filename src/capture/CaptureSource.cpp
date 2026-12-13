@@ -200,6 +200,11 @@ bool CaptureSource::CreateDuplicator() {
 void CaptureSource::ReleaseDuplicator() {
     if (dup_ && frameHeld_) { dup_->ReleaseFrame(); frameHeld_ = false; }
     dup_.Reset();
+    // Without a duplicator there is no live image. Getting one back can fail
+    // for as long as the display is unplugged or held by something else, and
+    // the last frame must not stand in as current all that while: only a
+    // timeout on a live duplicator may hand it out again.
+    hasFrame_ = false;
 }
 
 // renderTarget: the texture is drawn into (rotated outputs) instead of copied to.
@@ -355,9 +360,9 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
         // Throttle re-creation attempts so a persistent failure (e.g. a
         // protected fullscreen app holding the duplicator) doesn't spin.
         ULONGLONG now = GetTickCount64();
-        if (now - lastDupAttemptMs_ < 500) return hasFrame_;
+        if (now - lastDupAttemptMs_ < 500) return false;
         lastDupAttemptMs_ = now;
-        if (!RefreshOutput() || !CreateDuplicator()) return hasFrame_;
+        if (!RefreshOutput() || !CreateDuplicator()) return false;
     }
 
     DXGI_OUTDUPL_FRAME_INFO info = {};
@@ -368,17 +373,10 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
         // No new desktop update within the timeout: reuse the last texture.
         return hasFrame_;
     }
-    if (hr == DXGI_ERROR_ACCESS_LOST) {
-        HDRLog("[CaptureSource] ACCESS_LOST; rebuilding duplicator.");
-        ReleaseDuplicator();
-        // A mode change may have toggled HDR or moved/resized the output.
-        lastDupAttemptMs_ = GetTickCount64();
-        if (RefreshOutput()) CreateDuplicator();
-        return hasFrame_;
-    }
     if (FAILED(hr)) {
         HDRLog("[CaptureSource] AcquireNextFrame hr=0x%08lx", (unsigned long)hr);
-        return hasFrame_;
+        ReleaseDuplicator();
+        return false;
     }
 
     frameHeld_ = true;
@@ -388,15 +386,16 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
     // desktop image, and on a static desktop no pixel update may follow.
     if (info.LastPresentTime.QuadPart != 0 || !hasFrame_) {
         ComPtr<ID3D11Texture2D> srcTex;
-        if (SUCCEEDED(res.As(&srcTex)) && CopyFrame(srcTex.Get())) {
-            hasFrame_ = true;
-            ++frameSerial_;
-        }
+        hasFrame_ = SUCCEEDED(res.As(&srcTex)) && CopyFrame(srcTex.Get());
+        if (hasFrame_) ++frameSerial_;
     }
 
     hr = dup_->ReleaseFrame();
     frameHeld_ = false;
-    if (hr == DXGI_ERROR_ACCESS_LOST) ReleaseDuplicator();
+    if (FAILED(hr)) {
+        HDRLog("[CaptureSource] ReleaseFrame hr=0x%08lx", (unsigned long)hr);
+        ReleaseDuplicator();
+    }
     return hasFrame_;
 }
 
@@ -415,14 +414,12 @@ bool CaptureSource::RefreshOutput() {
 // under the new one's name and rectangle.
 bool CaptureSource::RetargetToPoint(POINT pickPoint) {
     ReleaseDuplicator();
-    hasFrame_ = false;
     if (!SelectOutput(pickPoint, -1)) return false;
     return CreateDuplicator();
 }
 
 bool CaptureSource::RetargetToIndex(int outputIndex) {
     ReleaseDuplicator();
-    hasFrame_ = false;
     if (!SelectOutput(POINT{0, 0}, outputIndex)) return false;
     return CreateDuplicator();
 }

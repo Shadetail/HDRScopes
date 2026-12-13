@@ -78,6 +78,7 @@ Settings      g_set;
 ScopePanel    g_panels[4];
 HWND          g_hwnd = nullptr;
 int           g_lastCropW = 0, g_lastCropH = 0; // for the quality readout
+bool          g_displayChanged = false;         // WM_DISPLAYCHANGE since the last capture
 bool          g_resize = false; UINT g_resizeW = 0, g_resizeH = 0;
 bool          g_wasMaximized = false;
 bool          g_sessionLocked = false, g_sessionNotifications = false;
@@ -212,6 +213,9 @@ static void CaptureWindowPlacement(HWND hwnd) {
 static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
+    case WM_DISPLAYCHANGE:
+        g_displayChanged = true;
+        break;
     case WM_SIZE:
         if (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) g_wasMaximized = wp == SIZE_MAXIMIZED;
         if (wp != SIZE_MINIMIZED) { g_resize = true; g_resizeW = (UINT)LOWORD(lp); g_resizeH = (UINT)HIWORD(lp); }
@@ -315,6 +319,13 @@ static const float kSidebarW = 348.0f;  // 1x px
 
 // A topology change can renumber the selected display during acquisition.
 static bool AcquireCaptureFrame(UINT timeoutMs = 8) {
+    // A change elsewhere in the display layout can move this output's desktop
+    // origin without invalidating its duplication, and regions and the probe
+    // are mapped through that origin: look the output up again.
+    if (g_displayChanged) {
+        g_displayChanged = false;
+        g_capture.InvalidateOutput();
+    }
     const int previousIndex = g_capture.OutputIndex();
     const bool ready = g_capture.AcquireFrame(timeoutMs);
     if (previousIndex >= 0 && g_set.outputIndex == previousIndex && g_capture.OutputIndex() >= 0)
@@ -1155,6 +1166,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
         if (g_resize) {
             g_d3d.Resize(g_resizeW, g_resizeH);
+            // No back buffer to draw to (the resize failed): try again shortly.
+            if (!g_d3d.BackBufferRTV()) { Sleep(50); continue; }
             ImGui_ImplDX11_InvalidateDeviceObjects(); ImGui_ImplDX11_CreateDeviceObjects();
             g_resize = false;
         }
@@ -1189,6 +1202,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 srcH = g_capture.Height();
             }
             outRect = g_capture.DesktopRect();
+        }
+
+        // A readback still in flight belongs to the source it was taken from:
+        // drop it when the source goes away or is replaced, so the readout
+        // never shows the previous source's numbers. (Identity only; the
+        // pointer is never dereferenced.)
+        static const ID3D11ShaderResourceView* measuredSource = nullptr;
+        if (srcSRV != measuredSource) {
+            measuredSource = srcSRV;
+            g_peaks.Reset();
+            g_probe.Reset();
         }
 
         // AcquireFrame can rediscover a moved output or an HDR mode change.

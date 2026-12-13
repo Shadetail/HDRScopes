@@ -1,4 +1,5 @@
 #include "capture/PixelProbe.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -123,6 +124,10 @@ bool PixelProbe::Read(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
     }
     context_->Unmap(staging_[readIdx].Get(), 0);
     pending_[readIdx] = false;
+    // Sanitize like Clamp_scRGB does for the scopes: the readout and the probe
+    // markers are computed from this value.
+    if (ok) for (int i = 0; i < 3; ++i)
+        outRGB[i] = std::isnan(outRGB[i]) ? 0.0f : std::clamp(outRGB[i], -65504.0f, 65504.0f);
     if (ok) { lastRGB_[0] = outRGB[0]; lastRGB_[1] = outRGB[1]; lastRGB_[2] = outRGB[2]; haveLast_ = true; }
     return ok;
 }

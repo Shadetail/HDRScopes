@@ -79,11 +79,15 @@ bool D3DContext::CreateRTV() {
 void D3DContext::ReleaseRTV() { rtv_.Reset(); }
 
 void D3DContext::Resize(UINT w, UINT h) {
-    if (!swapchain_ || (w == width_ && h == height_) || w == 0 || h == 0) return;
-    width_ = w; height_ = h;
-    ReleaseRTV();
-    HRESULT hr = swapchain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
-    if (!HDRCheck(hr, "ResizeBuffers")) return;
+    if (!swapchain_) return;
+    if (w && h && (w != width_ || h != height_)) {
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        ReleaseRTV();
+        HRESULT hr = swapchain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+        if (HDRCheck(hr, "ResizeBuffers")) { width_ = w; height_ = h; }
+    }
+    // A failed resize may still have the original back buffer.
+    if (rtv_) return;
     CreateRTV();
 }
 
