@@ -78,7 +78,8 @@ struct Settings {
     float  gain = 0.05f;
     bool   sdrWhiteZoom = false;      // zoom vertical axis to SDR-white range
     bool   lowPass = false;           // low-pass filter the trace (smooth columns)
-    float  lowPassAmount = 0.25f;
+    int    lowPassStrength = 2;       // 1..6: columns averaged on each side of a column
+    bool   lowPassExtents = true;     // does the low-pass also filter the extents trace?
 
     // ---- Reference lines (shared by waveform) ----
     // Ship two useful HDR markers on by default (and one spare) as examples.

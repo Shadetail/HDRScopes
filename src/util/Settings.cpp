@@ -128,7 +128,8 @@ void Settings::Save() const {
     W(o, "gain", gain);
     W(o, "sdrWhiteZoom", sdrWhiteZoom);
     W(o, "lowPass", lowPass);
-    W(o, "lowPassAmount", lowPassAmount);
+    W(o, "lowPassStrength", lowPassStrength);
+    W(o, "lowPassExtents", lowPassExtents);
     W(o, "refCount", (int)refLines.size());
     for (size_t i = 0; i < refLines.size(); ++i) {
         char k[32];
@@ -258,7 +259,13 @@ void Settings::Load() {
     gain = kv.getf("gain", gain);
     sdrWhiteZoom = kv.getb("sdrWhiteZoom", sdrWhiteZoom);
     lowPass = kv.getb("lowPass", lowPass);
-    lowPassAmount = kv.getf("lowPassAmount", lowPassAmount);
+    // The strength used to be a 0..1 amount of which only six values differed
+    // (and the lowest twelfth filtered nothing): take the step it stood for.
+    if (kv.has("lowPassStrength")) lowPassStrength = std::clamp(kv.geti("lowPassStrength", lowPassStrength), 1, 6);
+    // (clamped before rounding: a damaged value must not overflow lround)
+    else if (kv.has("lowPassAmount"))
+        lowPassStrength = std::clamp((int)std::lround(std::clamp(kv.getf("lowPassAmount", 0.25f), 0.0f, 1.0f) * 6.0f), 1, 6);
+    lowPassExtents = kv.getb("lowPassExtents", lowPassExtents);
     int rc = kv.geti("refCount", -1);
     // (every saved line has at least one key of its own, so a count beyond the
     // number of keys is a damaged file, not millions of lines to create)

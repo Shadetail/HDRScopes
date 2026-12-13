@@ -7,6 +7,11 @@
 // signal horizontally (along source X, per scanline) BEFORE binning, so the
 // trace gets cleaner without the rendered scope being smeared.
 //
+// The extents choose their signal separately: which source they read (the
+// blurred one or the original, gBlurExtents) and whether it is low-passed
+// (gLowPassExtents), so they can keep the true minimum and maximum of a
+// column while the trace is smoothed.
+//
 // Vertical axis: scRGB -> 0..1 via LinearToPQ(value, 125); 125 scRGB = 10,000 nits.
 // RGB mode plots the channels in the primaries of gPrimaries; luminance, and
 // the colours the luminance trace is tinted with, stay scRGB.
@@ -21,7 +26,8 @@ cbuffer WaveformCB : register(b0)
     uint gExtentCols, gSampleW, gSampleH, gUseBilinear;
     int  gCropX, gCropY, gCropW, gCropH;
     uint gSrcW, gSrcH, gLowPassRadius, gBlurExtents;   // lowpass radius (samples); blur->extents flag
-    uint gExtentRows, gSeparateExtents, gPrimaries, _wp2;  // primaries: PRIMARIES_* (RGB mode)
+    uint gExtentRows, gSeparateExtents, gPrimaries, gLowPassExtents;  // primaries: PRIMARIES_* (RGB mode);
+                                                       // low-pass -> extents flag
 };
 
 Texture2D<float4> gSource    : register(t0); // possibly source-blurred (counts)
@@ -65,6 +71,34 @@ float3 SampleAt(Texture2D<float4> tex, float u, float v)
     return c;
 }
 
+// The low-pass: a box average along source X around a sample already taken.
+float3 LowPass(Texture2D<float4> tex, float3 center, float u, float v)
+{
+    float3 acc = center; float wsum = 1.0;
+    for (uint k = 1; k <= gLowPassRadius; ++k) {
+        float du = (float)k / gSampleW;
+        acc += SampleAt(tex, u - du, v);
+        acc += SampleAt(tex, u + du, v);
+        wsum += 2.0;
+    }
+    return acc / wsum;
+}
+
+// The (sanitized) pixel an extent is taken from at (u,v).
+float3 ExtentSignal(float u, float v)
+{
+    const bool lowPass = gLowPassExtents != 0u && gLowPassRadius > 0u;
+    float3 e;
+    if (gBlurExtents != 0u) {
+        e = SampleAt(gSource, u, v);
+        if (lowPass) e = LowPass(gSource, e, u, v);
+    } else {
+        e = SampleAt(gSourceRaw, u, v);
+        if (lowPass) e = LowPass(gSourceRaw, e, u, v);
+    }
+    return Clamp_scRGB(e);
+}
+
 [numthreads(8, 8, 1)]
 void CSClearExtents(uint3 id : SV_DispatchThreadID)
 {
@@ -104,25 +138,7 @@ void CSExtents(uint3 id : SV_DispatchThreadID)
     float v = (id.y + 0.5) / gExtentRows;
     uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
 
-    float3 cExt;
-    if (gBlurExtents == 0u) {
-        cExt = Clamp_scRGB(SampleAt(gSourceRaw, u, v));
-    } else {
-        float3 c = SampleAt(gSource, u, v);
-        if (gLowPassRadius > 0u) {
-            float3 acc = c; float wsum = 1.0;
-            for (uint k = 1; k <= gLowPassRadius; ++k) {
-                float du = (float)k / gSampleW;
-                acc += SampleAt(gSource, u - du, v);
-                acc += SampleAt(gSource, u + du, v);
-                wsum += 2.0;
-            }
-            c = acc / wsum;
-        }
-        cExt = Clamp_scRGB(c);
-    }
-
-    AddExtents(extCol, cExt);
+    AddExtents(extCol, ExtentSignal(u, v));
 }
 
 [numthreads(8, 8, 1)]
@@ -134,17 +150,9 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
     float v = (id.y + 0.5) / gSampleH;
 
     // Counts/density source — optionally horizontally low-passed along source X.
-    float3 c = SampleAt(gSource, u, v);
-    if (gLowPassRadius > 0u) {
-        float3 acc = c; float wsum = 1.0;
-        for (uint k = 1; k <= gLowPassRadius; ++k) {
-            float du = (float)k / gSampleW;
-            acc += SampleAt(gSource, u - du, v);
-            acc += SampleAt(gSource, u + du, v);
-            wsum += 2.0;
-        }
-        c = acc / wsum;
-    }
+    float3 center = SampleAt(gSource, u, v);
+    float3 c = center;
+    if (gLowPassRadius > 0u) c = LowPass(gSource, center, u, v);
     c = Clamp_scRGB(c);
 
     uint col    = min((uint)(u * gGraphCols),  gGraphCols - 1);
@@ -169,8 +177,13 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
 
     // A coarse, interpolated sample can belong to a different source
     // column. Only the full-resolution pass may update extents in that case.
+    // (Also set when the extents are not shown: nothing reads them then.)
     if (gSeparateExtents) return;
     uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
-    float3 cExt = (gBlurExtents == 0u) ? Clamp_scRGB(SampleAt(gSourceRaw, u, v)) : c;
+    // Reading the same source as the counts, the extents reuse their taps:
+    // the filtered value, or the centre one when they are not low-passed.
+    float3 cExt;
+    if (gBlurExtents != 0u) cExt = (gLowPassExtents != 0u) ? c : Clamp_scRGB(center);
+    else cExt = ExtentSignal(u, v);
     AddExtents(extCol, cExt);
 }

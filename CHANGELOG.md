@@ -24,6 +24,16 @@ so every release ships with a readable summary.
   of colored pixels change with this version; choose Rec.709 to get the old
   ones. Luminance, the CIE diagram and the vectorscope are the same as
   before, and the readout's 8-bit SDR row stays sRGB.
+- Waveform low-pass: a new "Apply to extents" switch under "Low-pass
+  filter". Turned off, the extents are taken before the low-pass, so a
+  single-column peak keeps its full height while the trace is smoothed
+  (the extents used to be smoothed with it). With source blur active as
+  well, each of the two extents switches now governs its own filter.
+  "Strength" is a stepped slider from 1 to 6, the number of columns
+  averaged on each side: the old percentage only changed the filter at a
+  few points along the slider, and at its low end did nothing at all. A
+  saved strength carries over to the nearest step (on displays wider than
+  3840 pixels that can filter slightly more than before).
 - Tooltips get out of the way: pressing a mouse button hides them, and once
   you have clicked or dragged a control its tooltip stays away until the
   pointer has left that control and come back, so it no longer covers what

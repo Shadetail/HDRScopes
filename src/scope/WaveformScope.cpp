@@ -12,7 +12,7 @@ struct WaveCB {
     UINT extentCols, sampleW, sampleH, useBilinear;
     INT  cropX, cropY, cropW, cropH;
     UINT srcW, srcH, lowPassRadius, blurExtents;
-    UINT extentRows, separateExtents, primaries, p2;
+    UINT extentRows, separateExtents, primaries, lowPassExtents;
 };
 struct GraphCB {
     UINT  graphCols, bins, channels, mode;
@@ -110,12 +110,13 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
     if (!EnsureBins(graphCols, bins, channels, extCols)) return;
     perColSamples_ = std::max(1.0f, (float)sampleW * (float)sampleH / (float)graphCols);
 
-    // Low-pass radius (in source samples), scaled by the per-column footprint so
-    // wider sources get more pre-filtering. Only when the user enables low-pass.
+    // Low-pass radius (in source samples): the strength is the radius in graph
+    // columns, scaled by the per-column footprint so wider sources get more
+    // pre-filtering. Only when the user enables low-pass.
     UINT lowPassRadius = 0;
     if (s.lowPass) {
         float footprint = std::max(1.0f, (float)sampleW / (float)std::max(1u, graphCols));
-        lowPassRadius = (UINT)std::lround(std::clamp(s.lowPassAmount, 0.0f, 1.0f) * 6.0f * footprint);
+        lowPassRadius = (UINT)std::lround((float)std::clamp(s.lowPassStrength, 1, 6) * footprint);
         lowPassRadius = std::min(lowPassRadius, 48u);
     }
     // Whether source blur should also affect the extents trace.
@@ -130,8 +131,12 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
         cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
         cb->srcW = in.srcW; cb->srcH = in.srcH; cb->lowPassRadius = lowPassRadius; cb->blurExtents = blurExtents;
-        cb->extentRows = extRows; cb->separateExtents = separateExtents;
-        cb->primaries = (UINT)in.rgbPrimaries; cb->p2 = 0;
+        // The histogram pass leaves the extents alone when the full-resolution
+        // pass takes them, and when they are not shown (nothing reads them
+        // then, and they cost atomics per sample, plus a second low-pass when
+        // they read the unblurred source).
+        cb->extentRows = extRows; cb->separateExtents = (separateExtents || !s.waveExtents) ? 1u : 0u;
+        cb->primaries = (UINT)in.rgbPrimaries; cb->lowPassExtents = s.lowPassExtents ? 1u : 0u;
         context_->Unmap(computeCB_.Get(), 0);
     }
 
@@ -532,8 +537,18 @@ void WaveformScope::DrawControls(Settings& s) {
           "exposure bands become easier to read, single-column spikes fade.");
     if (s.lowPass) {
         ui::BeginSub();
-        ui::PercentRow("Strength", &s.lowPassAmount);
-        UiResetRow(s.lowPassAmount, UiDefaults().lowPassAmount);
+        // (stepped: the filter averages whole columns, so these are all the strengths there are)
+        if (ui::SliderIntRow("Strength", &s.lowPassStrength, 1, 6)) s.lowPassStrength = std::clamp(s.lowPassStrength, 1, 6);
+        UiResetRow(s.lowPassStrength, UiDefaults().lowPassStrength);
+        UiTip("How many neighboring columns are averaged on each side of a column: "
+              "1 is the lightest filter, 6 the heaviest.");
+        if (s.waveExtents) {
+            ui::ToggleRow("Apply to extents", &s.lowPassExtents);
+            UiResetRow(s.lowPassExtents, UiDefaults().lowPassExtents);
+            UiTip("Low-pass the extents too, so they follow the smoothed trace. Off = "
+                  "the extents are taken before the low-pass, so a single-column peak "
+                  "keeps its full height while the trace is smoothed.");
+        }
         ui::EndSub();
     }
 
