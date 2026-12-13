@@ -6,7 +6,10 @@
 class VectorScope : public ChromaScope {
 public:
     const char* Name() const override { return "Vectorscope"; }
-    Margins GetMargins(const Settings&) const override { return { 20, 20, 46, 20 }; }
+    // Room for the 100% targets on the plot's edge, which are drawn whole.
+    // (In total as wide and as tall as the xy CIE diagram's, so the two come
+    // out the same size and need the same column.)
+    Margins GetMargins(const Settings&) const override { return { 12, 12, 16, 16, kControlsRow }; }
     void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) override;
     void DrawControls(Settings&) override;
 protected:

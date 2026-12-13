@@ -105,6 +105,8 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
     // Legend in a corner the diagram leaves empty: top-right for xy, bottom-
     // right for u'v' (names at the triangles' corners would sit on each
     // other's edges). Dropped when the plot is too small to spare the corner.
+    // The top one starts below the toolbar, which a top-right panel's plot
+    // runs under.
     const float u = UiScale();
     if (std::min(W, H) >= 230.0f * u && f.zoom <= 1.001f) {
         const float lineH = ImGui::GetFontSize() + 3.0f * u, sw = 14.0f * u;
@@ -112,7 +114,7 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         for (int i = 0; i < 3; ++i) if (show[i]) { maxW = std::max(maxW, ImGui::CalcTextSize(tris[i].name).x); ++rows; }
         const float x = g1.x - 8.0f * u - maxW;
         // (the bottom corner keeps clear of the FPS counter in a corner panel)
-        float y = r.mode == 1 ? g0.y + 10.0f * u : g1.y - 28.0f * u - lineH * (float)rows;
+        float y = r.mode == 1 ? g0.y + 30.0f * u : g1.y - 28.0f * u - lineH * (float)rows;
         for (int i = 0; i < 3; ++i) {
             if (!show[i]) continue;
             const float cy = floorf(y + ImGui::GetFontSize() * 0.5f) + 0.5f;

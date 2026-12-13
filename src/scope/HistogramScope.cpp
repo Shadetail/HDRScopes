@@ -164,14 +164,14 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         ImVec2 ts = ImGui::CalcTextSize(lab);
         dl->AddText(ImVec2(x - ts.x * 0.5f, bot + 8.0f * u), colText, lab);
     }
-    // Axis unit, at the start of the label row.
+    // Axis unit, at the start of the label row (it fills the gutter's width).
     {
         const ImVec2 ts = ImGui::CalcTextSize("nits");
-        dl->AddText(ImVec2(left - 8.0f * u - ts.x, bot + 8.0f * u), ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, gc.w * 0.6f)), "nits");
+        dl->AddText(ImVec2(left - 3.0f * u - ts.x, bot + 8.0f * u), ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, gc.w * 0.6f)), "nits");
     }
 
-    // Row labels in the left gutter (the rows are told apart by more than
-    // their fill color).
+    // Row labels centred in the left gutter (the rows are told apart by more
+    // than their fill color).
     if (s.histoMode != 1) {
         static const char* kRows[4] = { "L", "R", "G", "B" };
         const ImU32 kRowCols[4] = { colText, IM_COL32(255, 120, 120, 235), IM_COL32(120, 245, 120, 235), IM_COL32(140, 175, 255, 235) };
@@ -179,7 +179,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         for (int i = 0; i < rows; ++i) {
             const ImVec2 ts = ImGui::CalcTextSize(kRows[i]);
             const float cy = top + (bot - top) * ((float)i + 0.5f) / (float)rows;
-            dl->AddText(ImVec2(left - 12.0f * u - ts.x, cy - ts.y * 0.5f), kRowCols[i], kRows[i]);
+            dl->AddText(ImVec2(floorf(left - (kGutter * u + ts.x) * 0.5f), cy - ts.y * 0.5f), kRowCols[i], kRows[i]);
         }
     }
 

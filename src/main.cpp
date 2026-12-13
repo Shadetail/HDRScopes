@@ -1219,14 +1219,16 @@ static float IdealCellW(int i, float cellH, const Settings& s) {
 }
 
 // Transpose of IdealCellW for the stacked quad: the cell height panel i's
-// fixed-aspect scope can use at the given cell width.
-static float IdealCellH(int i, float cellW, const Settings& s) {
+// fixed-aspect scope can use at the given cell width. underReadout: with the
+// top margin it gets below the pixel / peak readout.
+static float IdealCellH(int i, float cellW, const Settings& s, bool underReadout) {
     IScope* sc = g_panels[i].Scope();
     float aspect = sc ? sc->AspectRatio() : 0.0f;
     if (aspect <= 0.0f) return 0.0f;
     Margins m = sc->GetMargins(s);
     const float u = UiScale();
-    return (cellW - (m.l + m.r) * u) / aspect + (m.t + m.b) * u;
+    const float t = underReadout ? std::max(m.t, m.tReadout) : m.t;
+    return (cellW - (m.l + m.r) * u) / aspect + (t + m.b) * u;
 }
 
 // Layout rects within the given content area. stacked transposes the
@@ -1641,10 +1643,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
         // Each panel's scope picker sits at its top-left, right of the scope's
         // left label margin (the waveform's nit labels) so it never covers the
-        // numbers. A zoomed panel shows its zoom next to it.
+        // numbers. A fixed-aspect graph is centered in its panel with nothing
+        // in that margin, so its picker sits in the panel's corner. A zoomed
+        // panel shows its zoom next to it.
         const float chipH = kChipH * u, chipTop = 10.0f * u;
         auto panelChipX = [&](int i) {
-            float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
+            IScope* sc = g_panels[i].Scope();
+            if (sc && sc->AspectRatio() > 0.0f) return chipTop;
+            float ml = sc ? sc->GetMargins(g_set).l : 0.0f;
             return (std::max(ml, 2.0f) + 8.0f) * u;
         };
 
@@ -1670,7 +1676,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             // is the cell's fixed extent on the other axis.
             float lo = stacked ? scopeArea0.y : scopeArea0.x, hi = stacked ? area1.y : area1.x;
             float cell = (stacked ? area1.x - scopeArea0.x : area1.y - scopeArea0.y) * 0.5f - pad;
-            auto ideal = [&](int i) { return stacked ? IdealCellH(i, cell, g_set) : IdealCellW(i, cell, g_set); };
+            // A stacked top row (panels 0 and 2) that is all fixed-aspect has
+            // the readout over it, and its graphs start lower for that (see
+            // the panel loop below): it is sized for them as drawn.
+            auto ideal = [&](int i) {
+                return stacked ? IdealCellH(i, cell, g_set, g_set.showHoverReadout && i % 2 == 0) : IdealCellW(i, cell, g_set);
+            };
             auto pairIdeal = [&](int a, int b) {  // largest ideal extent; 0 = has a stretchy panel
                 float ia = ideal(a), ib = ideal(b);
                 return (ia > 0.0f && ib > 0.0f) ? std::max(ia, ib) : 0.0f;
@@ -1720,13 +1731,44 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             chips[i] = PlacePanelChips(cp, ImVec2(chipsW, chipH), area0.x, area1.x, toolbar, chips, i);
             overControls |= ImGui::IsMouseHoveringRect(chips[i].min, chips[i].max);
         }
-        for (int i = 0; i < count; ++i)
-            g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB, overControls, g_ctrlAlpha);
         // A sidebar too wide to dock lies over the plots. Choose a panel
         // for the message or readout by how much of it is still visible.
         const float visX = g_showControls ? full1.x - sidebarW : area1.x;
         auto visibleRight = [&](int i) { return std::clamp(visX, r0[i].x, r1[i].x); };
         auto visibleWidth = [&](int i) { return visibleRight(i) - r0[i].x; };
+
+        // Hover readout: centered over the widest panel touching the top edge
+        // (with an off-center quad split that's the stretchy scope, which has
+        // room to spare), so it clears the divider and the fixed-aspect graphs.
+        // Candidates (indices): 0/1 side by side, 0 alone in stacked 2-up, 0/2
+        // in the stacked quad. A width tie goes to a stretchy scope over a
+        // fixed-aspect one — the stacked quad's top cells always tie, and a
+        // square's graph is exactly where the readout would land — else to the
+        // lower index.
+        auto stretchy = [&](int i) { IScope* sc = g_panels[i].Scope(); return !sc || sc->AspectRatio() <= 0.0f; };
+        auto onTopEdge = [&](int i) { return r0[i].y < r0[0].y + 1.0f; };
+        int rp = 0;
+        for (int i = 1; i < count; ++i) {
+            if (!onTopEdge(i)) continue;
+            float dw = visibleWidth(i) - visibleWidth(rp);
+            if (dw > 1.0f || (fabsf(dw) <= 1.0f && stretchy(i) && !stretchy(rp))) rp = i;
+        }
+
+        // Every plot runs under its panel's floating controls, which fade
+        // while the cursor is away. The readout does not fade: the panel it is
+        // over gives its plot the top margin the scope asks for there (the
+        // waveform asks for none: its top is the rarely used 10,000-nit end).
+        // Fixed-aspect graphs beside a fixed-aspect one get it too, which
+        // keeps them about the same size.
+        for (int i = 0; i < count; ++i) {
+            ImVec2 p0 = r0[i];
+            IScope* sc = g_panels[i].Scope();
+            if (sc && g_set.showHoverReadout && onTopEdge(i) && (i == rp || (!stretchy(rp) && !stretchy(i)))) {
+                const Margins m = sc->GetMargins(g_set);
+                p0.y += std::max(0.0f, m.tReadout - m.t) * u;
+            }
+            g_panels[i].Draw(i, p0, r1[i], input, g_set, g_sdrWhiteNits, probe, uiB, overControls, g_ctrlAlpha);
+        }
         if (g_emptyTitle) {
             // In the largest panel: its middle is clear of the dividers and of
             // every panel's chip, wherever the layout puts them.
@@ -1754,21 +1796,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                             ui::U(0x5a5a5a), 0.0f, 0, 1.0f);
         }
 
-        // Hover readout: centered over the widest panel touching the top edge
-        // (with an off-center quad split that's the stretchy scope, which has
-        // room to spare), so it clears the divider and the fixed-aspect graphs.
-        // Candidates (indices): 0/1 side by side, 0 alone in stacked 2-up, 0/2
-        // in the stacked quad. A width tie goes to a stretchy scope over a
-        // fixed-aspect one — the stacked quad's top cells always tie, and a
-        // square's graph is exactly where the readout would land — else to the
-        // lower index.
-        auto stretchy = [&](int i) { IScope* sc = g_panels[i].Scope(); return !sc || sc->AspectRatio() <= 0.0f; };
-        int rp = 0;
-        for (int i = 1; i < count; ++i) {
-            if (r0[i].y >= r0[0].y + 1.0f) continue;  // only panels on the top edge
-            float dw = visibleWidth(i) - visibleWidth(rp);
-            if (dw > 1.0f || (fabsf(dw) <= 1.0f && stretchy(i) && !stretchy(rp))) rp = i;
-        }
+        // The readout, over the panel chosen above (after the panels: it keeps
+        // clear of the handles they just drew).
         const Margins rm = g_panels[rp].Scope() ? g_panels[rp].Scope()->GetMargins(g_set) : Margins{};
         DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid,
                          r0[rp], ImVec2(visibleRight(rp), r1[rp].y - rm.b * u),

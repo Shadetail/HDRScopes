@@ -69,7 +69,17 @@ inline void DrawPlotTag(ImDrawList* dl, ImVec2 p, ImU32 col, const char* txt) {
     dl->AddText(p, col, txt);
 }
 
-struct Margins { float l = 0, r = 0, t = 0, b = 0; };
+// Room (1x px) a panel keeps around a scope's graph. Graphs run under the
+// panel's floating controls, which fade while the cursor is away. The pixel /
+// peak readout does not fade, so a scope whose top edge carries data names a
+// larger top margin for the panel the readout is over.
+struct Margins {
+    float l = 0, r = 0, t = 0, b = 0;
+    float tReadout = 0;  // top margin under the readout (when larger than t)
+};
+// What tReadout usually is: the height of the floating controls' row (the
+// chips' top inset, their height and the same gap again, in main.cpp).
+constexpr float kControlsRow = 46.0f;
 
 // Screen rectangle of a control that floats over the plots.
 struct ControlRect { ImVec2 min, max; };

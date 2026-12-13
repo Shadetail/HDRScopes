@@ -69,6 +69,13 @@ The waveform applies it to its reference-line tags (the number in a tag goes
 only half as transparent) and shows a hot or dragged tag at full opacity. The
 lines retain their own opacity setting.
 
+Every plot runs under its panel's chip and the toolbar, since those fade
+(`IScope::GetMargins` reserves room for labels only). The readout does not
+fade: the panel it is over gives its plot the larger top margin a scope names
+in `Margins::tReadout` (all but the waveform do). In the quad layout a column
+of fixed-aspect scopes gets just the width its squares and its first row of
+controls need, and the other column takes the rest.
+
 - `util/UiTheme.h` holds the palette, style metrics and font roles. The
   backend writes ImGui vertex colors to the scRGB swapchain unconverted, i.e.
   as linear values, so theme colors are authored as sRGB hex and linearized

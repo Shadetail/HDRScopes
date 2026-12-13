@@ -6,7 +6,14 @@
 class CIEScope : public ChromaScope {
 public:
     const char* Name() const override { return "CIE Chromaticity"; }
-    Margins GetMargins(const Settings&) const override { return { 16, 16, 46, 16 }; }
+    // The plot runs under the panel's floating controls, like every scope's,
+    // but its green corners are in the top-left, where the scope picker is.
+    // The top margin is what keeps them clear of it: a little for xy, whose
+    // Rec.2020 corner is 6% down the plot, and the picker's whole height for
+    // u'v', where all three are within the top 6%.
+    Margins GetMargins(const Settings& s) const override {
+        return { 12, 12, s.cieDiagram == 0 ? 20.0f : 36.0f, 12, kControlsRow };
+    }
     void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) override;
     void DrawControls(Settings&) override;
 protected:
