@@ -45,6 +45,14 @@ static const float3 kWhite     = float3(1.0, 1.0, 1.0);
 
 float Intensity(float count) { return saturate(1.0 - exp(-count * gGain)); }
 
+// Bin 0 holds every value at or below zero: true black, and also the negative
+// scRGB components of colours outside Rec.709, which wide-gamut content is
+// full of. It fills far faster than any other bin and would draw a solid line
+// along the bottom of the plot, so what it adds to a pixel is shown at a
+// fraction of its brightness (linear; about a third of the display level):
+// still there to read, not the brightest thing on the scope.
+static const float kZeroBinLevel = 0.09;
+
 float3 ChannelColor(uint ch)
 {
     if (gMode == 0) return gColorize ? kLumaGreen : kWhite;           // luminance
@@ -81,23 +89,26 @@ float4 PSMain(VSOut i) : SV_Target
         // The mean count of the cells this pixel stands for and, for the
         // tint, the source colour summed over them.
         const bool tint = (gMode == 0 && gColorize);
-        float sum = 0.0;
+        float sum = 0.0, sumZero = 0.0;  // sumZero: the part of sum that is in bin 0
         float3 colSum = float3(0, 0, 0);
         for (int b = b0; b <= b1; ++b)
             for (int c = c0; c <= c1; ++c) {
                 uint n = gBinsTex.Load(int3(c, ch * gBins + b, 0));
                 sum += (float)n;
+                if (b == 0) sumZero += (float)n;
                 if (tint && n > 0) {  // (an empty cell has no colour to add)
                     colSum.r += (float)gColorTex.Load(int3(c, 0 * gBins + b, 0));
                     colSum.g += (float)gColorTex.Load(int3(c, 1 * gBins + b, 0));
                     colSum.b += (float)gColorTex.Load(int3(c, 2 * gBins + b, 0));
                 }
             }
-        float count = sum / (float)((b1 - b0 + 1) * (c1 - c0 + 1));
+        float cells = (float)((b1 - b0 + 1) * (c1 - c0 + 1));
+        float above = Intensity((sum - sumZero) / cells);
+        float level = above + (Intensity(sum / cells) - above) * kZeroBinLevel;
 
         // Average source colour of the samples in those cells (normalized, /1023).
         float3 traceCol = tint ? saturate(colSum / (max(sum, 1.0) * 1023.0)) : ChannelColor(ch);
-        rgb += traceCol * Intensity(count);
+        rgb += traceCol * level;
 
         if (gExtentsPoints) {
             bool onExtent = false;

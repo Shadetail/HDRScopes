@@ -28,6 +28,9 @@ so every release ships with a readable summary.
 - Pure black shows in the waveform: the plot's last row and column, flush
   against the window edge, were never drawn, so pixels at exactly 0 nits
   had no trace in the single and side-by-side layouts.
+  That zero row is drawn dimmed: it also collects the negative values of
+  colours outside Rec.709, and under wide-gamut content it would otherwise
+  be a solid line along the bottom of the plot.
 - "Zoom to SDR white" always shows the trace of plain white. At about four
   in ten Windows SDR-brightness settings (200 nits among them) content at
   exactly SDR white was missing from the waveform and histogram.
