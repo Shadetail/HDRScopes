@@ -1,6 +1,7 @@
 #include "util/Settings.h"
 #include <shlobj.h>
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #pragma comment(lib, "shell32.lib")
@@ -68,8 +69,13 @@ struct KV {
     std::map<std::string, std::string> m;
     bool getb(const char* k, bool d) const { auto i = m.find(k); return i == m.end() ? d : i->second != "0"; }
     int  geti(const char* k, int d) const { auto i = m.find(k); return i == m.end() ? d : atoi(i->second.c_str()); }
-    float getf(const char* k, float d) const { auto i = m.find(k); return i == m.end() ? d : (float)atof(i->second.c_str()); }
-    double getd(const char* k, double d) const { auto i = m.find(k); return i == m.end() ? d : atof(i->second.c_str()); }
+    // ("nan" and "inf" parse as numbers; neither is a usable setting)
+    float getf(const char* k, float d) const { const float v = (float)getd(k, d); return std::isfinite(v) ? v : d; }
+    double getd(const char* k, double d) const {
+        auto i = m.find(k);
+        const double v = i == m.end() ? d : atof(i->second.c_str());
+        return std::isfinite(v) ? v : d;
+    }
     std::string gets(const char* k, const std::string& d) const { auto i = m.find(k); return i == m.end() ? d : i->second; }
     bool has(const char* k) const { return m.find(k) != m.end(); }
 };
@@ -223,7 +229,8 @@ void Settings::Load() {
     showSdr8bit = kv.getb("showSdr8bit", showSdr8bit);
     showAvgLuminance = kv.getb("showAvgLuminance", showAvgLuminance);
     showCursorNits = kv.getb("showCursorNits", showCursorNits);
-    waveMode = kv.geti("waveMode", waveMode);
+    // (the shader treats every nonzero mode as RGB and writes three channels)
+    waveMode = kv.geti("waveMode", waveMode) == 0 ? 0 : 1;
     for (int i = 0; i < 3; ++i) { char k[32]; snprintf(k, 32, "chan%d", i); channelEnabled[i] = kv.getb(k, channelEnabled[i]); }
     // Extents/colorize used to be shared across scopes; use the old keys as the
     // fallback so a pre-split settings file keeps its look.
@@ -240,7 +247,9 @@ void Settings::Load() {
     lowPass = kv.getb("lowPass", lowPass);
     lowPassAmount = kv.getf("lowPassAmount", lowPassAmount);
     int rc = kv.geti("refCount", -1);
-    if (rc >= 0) {
+    // (every saved line has at least one key of its own, so a count beyond the
+    // number of keys is a damaged file, not millions of lines to create)
+    if (rc >= 0 && (size_t)rc <= kv.m.size()) {
         refLines.clear();
         for (int i = 0; i < rc; ++i) {
             char k[32]; RefLine r;

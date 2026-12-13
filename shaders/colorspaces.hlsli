@@ -204,16 +204,16 @@ float2 IsNan (float2 v) { return float2 ( IsNan (v.x), IsNan (v.y) );           
 float3 IsNan (float3 v) { return float3 ( IsNan (v.x), IsNan (v.y), IsNan (v.z) );              }
 float4 IsNan (float4 v) { return float4 ( IsNan (v.x), IsNan (v.y), IsNan (v.z), IsNan (v.w) ); }
 
-bool   IsInf (float  x) { return (asuint (x) & 0x7f8fffff) == 0x7f800000; } // Scalar Infinity checker
+bool   IsInf (float  x) { return (asuint (x) & 0x7fffffff) == 0x7f800000; } // Scalar Infinity checker
 float2 IsInf (float2 v) { return float2 ( IsInf (v.x), IsInf (v.y) );                           }
 float3 IsInf (float3 v) { return float3 ( IsInf (v.x), IsInf (v.y), IsInf (v.z) );              }
 float4 IsInf (float4 v) { return float4 ( IsInf (v.x), IsInf (v.y), IsInf (v.z), IsInf (v.w) ); }
 
 // Vectorized versions
 bool AnyIsInf (float  x)    { return        IsInf (x);                                 }
-bool AnyIsInf (float2 xy)   { return any ((asuint (xy)   & 0x7f8fffff) == 0x7f800000); }
-bool AnyIsInf (float3 xyz)  { return any ((asuint (xyz)  & 0x7f8fffff) == 0x7f800000); }
-bool AnyIsInf (float4 xyzw) { return any ((asuint (xyzw) & 0x7f8fffff) == 0x7f800000); }
+bool AnyIsInf (float2 xy)   { return any ((asuint (xy)   & 0x7fffffff) == 0x7f800000); }
+bool AnyIsInf (float3 xyz)  { return any ((asuint (xyz)  & 0x7fffffff) == 0x7f800000); }
+bool AnyIsInf (float4 xyzw) { return any ((asuint (xyzw) & 0x7fffffff) == 0x7f800000); }
 
 bool AnyIsNan (float  x)    { return        IsNan (x);                                 }
 bool AnyIsNan (float2 xy)   { return any ((asuint (xy)   & 0x7fffffff)  > 0x7f800000); }
@@ -229,7 +229,7 @@ bool isnormal (float4 xyzw) { return (! (any ((asuint (xyzw) & 0x7fffffff) >= 0x
 // Remove special floating-point bit patterns, clamping is the
 //   final step before output and outputting NaN or Infinity would
 //     break color blending!
-#define SanitizeFP(c) ((! isnormal ((c))) ? (IsInf ((c)) ? sign ((c)) * float_MAX : (! IsNan ((c))) * (c)) : (c))
+#define SanitizeFP(c) ((! isnormal ((c))) ? (IsInf ((c)) ? sign ((c)) * float_MAX : (IsNan ((c)) ? 0.0 : (c))) : (c))
 
 #define float_MAX 65504.0 // (2 - 2^-10) * 2^15
 #define FP16_MIN  0.0005
