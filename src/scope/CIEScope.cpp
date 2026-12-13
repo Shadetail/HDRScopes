@@ -106,9 +106,15 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
     // right for u'v' (names at the triangles' corners would sit on each
     // other's edges). Dropped when the plot is too small to spare the corner.
     // The top one starts below the toolbar, which a top-right panel's plot
-    // runs under.
+    // runs under. A key to the diagram rather than part of the measurement,
+    // it fades with the floating controls while the cursor is away.
     const float u = UiScale();
-    if (std::min(W, H) >= 230.0f * u && f.zoom <= 1.001f) {
+    const float fade = std::clamp(f.controlsAlpha, 0.0f, 1.0f);
+    auto faded = [fade](ImU32 c) {
+        const ImU32 a = (ImU32)((float)((c >> IM_COL32_A_SHIFT) & 0xFF) * fade + 0.5f);
+        return (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+    };
+    if (std::min(W, H) >= 230.0f * u && f.zoom <= 1.001f && fade > 0.0f) {
         const float lineH = ImGui::GetFontSize() + 3.0f * u, sw = 14.0f * u;
         float maxW = 0.0f; int rows = 0;
         for (int i = 0; i < 3; ++i) if (show[i]) { maxW = std::max(maxW, ImGui::CalcTextSize(tris[i].name).x); ++rows; }
@@ -118,8 +124,8 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         for (int i = 0; i < 3; ++i) {
             if (!show[i]) continue;
             const float cy = floorf(y + ImGui::GetFontSize() * 0.5f) + 0.5f;
-            dl->AddLine(ImVec2(x - 7.0f * u - sw, cy), ImVec2(x - 7.0f * u, cy), tris[i].col, 2.0f);
-            dl->AddText(ImVec2(x, y), colText, tris[i].name);
+            dl->AddLine(ImVec2(x - 7.0f * u - sw, cy), ImVec2(x - 7.0f * u, cy), faded(tris[i].col), 2.0f);
+            dl->AddText(ImVec2(x, y), faded(colText), tris[i].name);
             y += lineH;
         }
     }
