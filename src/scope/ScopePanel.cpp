@@ -43,6 +43,16 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
     }
     if (gw < 8 || gh < 8) return;
 
+    // Snap the plot to whole screen pixels. The resolve shaders keep every
+    // bin on screen only for the tap phase a whole-pixel rect gives: at 2x a
+    // plot that starts a quarter pixel off is sampled at texel centres, which
+    // skips every other texel and any one-texel trace on it, and a fractional
+    // size lets that phase drift across the plot. Layout splits and scaled
+    // margins produce such rects all the time.
+    g0 = ImVec2(std::round(g0.x), std::round(g0.y));
+    gw = std::round(gw); gh = std::round(gh);
+    g1 = ImVec2(g0.x + gw, g0.y + gh);
+
     // Supersample the offscreen RT then let ImGui's linear sampler downsample it
     // when drawn at panel size — anti-aliases the trace / zoom scaling.
     int ss = std::clamp(s.renderSupersample, 1, 4);

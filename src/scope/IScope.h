@@ -30,6 +30,33 @@ struct ScopeFrame {
                                     // drag handles a scope draws on its own plot
 };
 
+// A line at an exact plot position. ImDrawList::AddLine shifts both ends by
+// (0.5, 0.5), which is right for integer pixel indices but puts a graticule or
+// marker line half a pixel off the trace, the envelope and the probe rings,
+// which are all placed at continuous screen positions.
+inline void DrawPlotLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float thickness) {
+    const ImVec2 points[] = { a, b };
+    dl->AddPolyline(points, 2, col, 0, thickness);
+}
+
+// How many render-target texels wide a plotted cell must be drawn so that the
+// panel cannot miss it. The target is shown at panel size through a 2x2
+// filter, r texels per panel pixel. At a whole ratio the taps keep one phase,
+// and r - 1 texels always put a cell under a tap at half weight or more. At a
+// fractional ratio (the target hit its size cap) the phase drifts across the
+// panel: a cell F texels wide is then only sure of (F + 1 - r) / 2 of a tap's
+// weight, so F is the smallest whole number that keeps that above 3/8.
+inline float ResolveFootprint(float targetPx, float panelPx) {
+    const float r = targetPx / (panelPx > 1.0f ? panelPx : 1.0f);
+    if (r <= 1.0f) return 1.0f;
+    const float whole = (float)(int)(r + 0.5f);
+    const float off = r - whole;
+    if (off > -1e-3f && off < 1e-3f) return whole > 2.0f ? whole - 1.0f : 1.0f;
+    const float need = r - 0.25f;
+    const float f = (float)(int)need;
+    return f < need ? f + 1.0f : f;
+}
+
 // Hovered-pixel marker: a thin colored ring over a dark rim, so it stays
 // readable on top of bright traces without hiding the data at its center.
 inline void DrawProbeRing(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {

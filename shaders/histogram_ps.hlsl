@@ -9,8 +9,6 @@ cbuffer GCB : register(b0)
     float gFootX, gRTW, _p1, _p2;
 };
 
-// Most bins visited for one pixel; a wider span is strided.
-#define MAX_SPAN 16
 Texture2D<uint> gHist : register(t0); // (gBins, 4)
 
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -29,8 +27,7 @@ static const float3 kC[4] = {
 float H(uint row, int b0, int b1)
 {
     uint m = 0;
-    int step = (int)max(1u, (uint)(b1 - b0 + MAX_SPAN) / (uint)MAX_SPAN);
-    for (int b = b0; b <= b1; b += step) m = max(m, gHist.Load(int3(b, row, 0)));
+    for (int b = b0; b <= b1; ++b) m = max(m, gHist.Load(int3(b, row, 0)));
     return saturate(1.0 - exp(-(float)m * gGain));
 }
 
@@ -38,18 +35,19 @@ float4 PSMain(VSOut i) : SV_Target
 {
     float ux = gUVOffX + i.uv.x * gUVScaleX;
     float binScale = gXAxisTop01 * (gBins - 1);
-    // This pixel's width in bins (taken before any branch). gFootX widens it
-    // when the target is drawn more than 2x minified, where the display's 2x2
-    // filter skips the texels between its taps.
-    float w = gUVScaleX * binScale * gFootX / gRTW;
+    // This pixel's width in bins (taken before any branch). gFootX (whole
+    // texels) widens it when the target is drawn minified, where the display's
+    // 2x2 filter skips texels between its taps.
+    float foot = gFootX;
+    float w = gUVScaleX * binScale * foot / gRTW;
     if (ux < 0 || ux > 1) return float4(0, 0, 0, 1);
     // Map display X into PQ position, optionally zoomed to the SDR-white range.
     // Bin b covers [b - 0.5, b + 0.5); up to one bin per pixel that is the bin
     // under the centre, beyond it every bin whose centre is inside the pixel.
     float p = ux * binScale + 0.5;
     int b0, b1;
-    precise float2 edges = (gUVOffX + PixelEdges(i.pos.x, gRTW, gFootX) * gUVScaleX) * binScale;
-    CellRange(p, w, edges, i.pos.x + 0.5 * gFootX >= gRTW, (int)gBins, b0, b1);
+    precise float2 edges = (gUVOffX + PixelEdges(i.pos.x, gRTW, foot) * gUVScaleX) * binScale;
+    CellRange(p, w, edges, (int)gBins, b0, b1, i.pos.x <= 0.5 * foot, i.pos.x + 0.5 * foot >= gRTW);
     float3 rgb = float3(0, 0, 0);
 
     if (gMode == 0) {

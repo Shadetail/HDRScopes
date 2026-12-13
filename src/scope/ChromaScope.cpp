@@ -13,8 +13,8 @@ struct GCB { UINT size, mode, colorize, extents; float gain, minX, maxX, minY;
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
 void SampleDims(const Settings& s, int cw, int ch, UINT& sw, UINT& sh) {
     float f = std::clamp(s.qualityDownsample, 1.0f, 16.0f);
-    auto dim = [f](int v, int m) { return (UINT)std::clamp((int)std::lround(v / f), 1, m); };
-    sw = dim(cw, 7680); sh = dim(ch, 4320);
+    sw = (UINT)std::max(1l, std::lround(cw / f));
+    sh = (UINT)std::max(1l, std::lround(ch / f));
 }
 }
 

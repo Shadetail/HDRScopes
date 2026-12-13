@@ -97,19 +97,18 @@ float4 PSMain(VSOut i) : SV_Target
     // shown through a 2x2 filter: at r target pixels per panel pixel that skips
     // r - 2 texels between taps, so above 2x a cell must show in r - 1
     // neighboring pixels to be sure of landing on a tap.
-    float2 foot = max(float2(gSSX, gSSY) - 1.0, 1.0);
+    float2 foot = ceil(max(float2(gSSX, gSSY) - 1.0, 1.0));
     float2 w = float2(gUVScaleX, gUVScaleY) * gSize * foot / float2(gRTW, gRTH);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return float4(0, 0, 0, 1);
     float2 g = uv * gSize;
     // The grid cells this pixel stands for: the one under its centre, or, when
     // it is larger than a cell (a plot smaller than the grid), every cell whose
-    // centre it contains - so no populated cell goes undrawn. Capped at 8.
+    // centre it contains - so no populated cell goes undrawn.
     precise float2 xEdges = (gUVOffX + PixelEdges(i.pos.x, gRTW, foot.x) * gUVScaleX) * gSize - 0.5;
     precise float2 yEdges = (gUVOffY + PixelEdges(i.pos.y, gRTH, foot.y) * gUVScaleY) * gSize - 0.5;
     int2 c0, c1;
-    CellRange(g.x, w.x, xEdges, false, (int)gSize, c0.x, c1.x);
-    CellRange(g.y, w.y, yEdges, false, (int)gSize, c0.y, c1.y);
-    c1 = min(c1, c0 + 7);
+    CellRange(g.x, w.x, xEdges, (int)gSize, c0.x, c1.x);
+    CellRange(g.y, w.y, yEdges, (int)gSize, c0.y, c1.y);
     // Dilate by gDotRadius px in grid space so points are visible (size adjustable).
     int R = (int)(gDotRadius + 0.5);
     uint count = MaxCountBox(c0, c1, R);

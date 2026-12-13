@@ -41,8 +41,8 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
     ImVec2 c = P(ImVec2(0.5f, 0.5f));
     float radius = std::min(W, H) * 0.5f * f.zoom;
     dl->AddCircle(c, radius, col, 96, 1.0f);
-    dl->AddLine(ImVec2(c.x - radius, c.y), ImVec2(c.x + radius, c.y), col, 1.0f);
-    dl->AddLine(ImVec2(c.x, c.y - radius), ImVec2(c.x, c.y + radius), col, 1.0f);
+    DrawPlotLine(dl, ImVec2(c.x - radius, c.y), ImVec2(c.x + radius, c.y), col, 1.0f);
+    DrawPlotLine(dl, ImVec2(c.x, c.y - radius), ImVec2(c.x, c.y + radius), col, 1.0f);
 
     // Exact Rec.709 color-bar targets (Cb,Cr from the standard matrix): labelled
     // brackets at 75% amplitude (where 75% bars land), smaller ones at 100%.
@@ -75,8 +75,8 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
             for (int sx = -1; sx <= 1; sx += 2)
                 for (int sy = -1; sy <= 1; sy += 2) {
                     const ImVec2 c0(p.x + sx * b, p.y + sy * b);
-                    dl->AddLine(c0, ImVec2(c0.x - sx * k, c0.y), t.c, 1.3f);
-                    dl->AddLine(c0, ImVec2(c0.x, c0.y - sy * k), t.c, 1.3f);
+                    DrawPlotLine(dl, c0, ImVec2(c0.x - sx * k, c0.y), t.c, 1.3f);
+                    DrawPlotLine(dl, c0, ImVec2(c0.x, c0.y - sy * k), t.c, 1.3f);
                 }
             if (sat == 0.75) {
                 const ImVec2 ts = ImGui::CalcTextSize(t.n);
@@ -100,7 +100,7 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
     if (s.vectorShowSkin) {
         double a = s.vectorSkinAngleDeg * 3.14159265358979 / 180.0;
         ImVec2 e = ImVec2(c.x + (float)std::cos(a) * radius, c.y - (float)std::sin(a) * radius);
-        dl->AddLine(c, e, IM_COL32(255, 190, 150, 220), 1.4f);
+        DrawPlotLine(dl, c, e, IM_COL32(255, 190, 150, 220), 1.4f);
     }
 
     // Hover probe point.

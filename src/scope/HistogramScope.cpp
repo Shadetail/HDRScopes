@@ -13,8 +13,8 @@ struct GCB { UINT bins, mode, chanMask, colorize; float gain, uvScaleX, uvOffX, 
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
 void SampleDims(const Settings& s, int cw, int ch, UINT& sw, UINT& sh) {
     float f = std::clamp(s.qualityDownsample, 1.0f, 16.0f);
-    auto dim = [f](int v, int m) { return (UINT)std::clamp((int)std::lround(v / f), 1, m); };
-    sw = dim(cw, 7680); sh = dim(ch, 4320);
+    sw = (UINT)std::max(1l, std::lround(cw / f));
+    sh = (UINT)std::max(1l, std::lround(ch / f));
 }
 }
 
@@ -96,7 +96,7 @@ void HistogramScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Set
         // pixels per panel pixel that skips r - 2 columns between taps, so
         // above 2x a bin must show in r - 1 neighboring pixels to be sure of
         // landing on a tap.
-        cb->footX = std::max(1.0f, (float)outW / std::max(1.0f, f.graphP1.x - f.graphP0.x) - 1.0f);
+        cb->footX = ResolveFootprint((float)outW, f.graphP1.x - f.graphP0.x);
         cb->rtW = (float)outW; cb->p1 = cb->p2 = 0;
         context_->Unmap(graphCB_.Get(), 0);
     }
@@ -142,7 +142,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
     for (double dec : decades) {
         float x = NitsToScreenX(dec, f, s);
         // Lighter than the axis ticks: these cross the filled rows.
-        if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f)), 1.0f);
+        if (inX(x)) DrawPlotLine(dl, ImVec2(x, top), ImVec2(x, bot), ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f)), 1.0f);
     }
     dl->PopClipRect();
     // Minor ticks hang below the axis, in the label margin, so they read as
@@ -150,11 +150,11 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
     const ImU32 colMinor = ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f));
     for (double dec : decades) {
         float x = NitsToScreenX(dec, f, s);
-        if (inX(x)) dl->AddLine(ImVec2(x, bot), ImVec2(x, bot + 6.0f * u), colMajor, 1.0f);
+        if (inX(x)) DrawPlotLine(dl, ImVec2(x, bot), ImVec2(x, bot + 6.0f * u), colMajor, 1.0f);
         if (dec >= 10000.0) break;
         for (int m = 2; m <= 9; ++m) {
             float mx = NitsToScreenX(dec * m, f, s);
-            if (inX(mx)) dl->AddLine(ImVec2(mx, bot), ImVec2(mx, bot + (m == 5 ? 5.0f : 3.0f) * u), colMinor, 1.0f);
+            if (inX(mx)) DrawPlotLine(dl, ImVec2(mx, bot), ImVec2(mx, bot + (m == 5 ? 5.0f : 3.0f) * u), colMinor, 1.0f);
         }
     }
     for (double dec : decades) {
@@ -206,8 +206,8 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         const double nits[4] = { std::max(0.0, lum) * 80.0, std::max(0.0f, f.probeRGB[0]) * 80.0,
                                  std::max(0.0f, f.probeRGB[1]) * 80.0, std::max(0.0f, f.probeRGB[2]) * 80.0 };
         auto mark = [&](int k, float y0, float y1) {
-            float x = NitsToScreenX(nits[k], f, s);
-            if (inX(x)) dl->AddLine(ImVec2(x, y0), ImVec2(x, y1), cc[k], 1.4f);
+            float x = NitsToScreenX(std::min(nits[k], 10000.0), f, s);
+            if (inX(x)) DrawPlotLine(dl, ImVec2(x, y0), ImVec2(x, y1), cc[k], 1.4f);
         };
         if (s.histoMode == 2) {
             mark(0, top, bot);

@@ -226,12 +226,9 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
         cb->yAxisTop01 = (float)YAxisTop01(f, s); cb->extentCols = extCols_;
         cb->extentsOpacity = std::clamp(s.waveExtentsOpacity, 0.0f, 1.0f);
         cb->p1 = 0;
-        // The target is drawn at panel size through a 2x2 filter. At r target
-        // pixels per panel pixel that skips r - 2 rows/columns between taps,
-        // so above 2x a cell must show in r - 1 neighboring pixels to be sure
-        // of landing on a tap.
-        cb->footX = std::max(1.0f, (float)outW / std::max(1.0f, f.graphP1.x - f.graphP0.x) - 1.0f);
-        cb->footY = std::max(1.0f, (float)outH / std::max(1.0f, f.graphP1.y - f.graphP0.y) - 1.0f);
+        // Widen each cell enough for the panel-size draw to show it.
+        cb->footX = ResolveFootprint((float)outW, f.graphP1.x - f.graphP0.x);
+        cb->footY = ResolveFootprint((float)outH, f.graphP1.y - f.graphP0.y);
         cb->rtW = (float)outW; cb->rtH = (float)outH;
         context_->Unmap(graphCB_.Get(), 0);
     }
@@ -290,7 +287,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
     dl->PushClipRect(f.graphP0, f.graphP1, true);
     for (double dec : decades) {
         float y = NitsToScreenY(dec, f, s);
-        if (inRange(y)) dl->AddLine(ImVec2(left, y), ImVec2(right, y), colMajor, 1.0f);
+        if (inRange(y)) DrawPlotLine(dl, ImVec2(left, y), ImVec2(right, y), colMajor, 1.0f);
     }
     dl->PopClipRect();
 
@@ -301,7 +298,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         for (int m = 2; m <= 9; ++m) {
             double n = dec * m; if (n > 10000.0) break;
             float my = NitsToScreenY(n, f, s);
-            if (inRange(my)) dl->AddLine(ImVec2(left - (m == 5 ? 9.0f : 5.0f) * u, my), ImVec2(left, my), colMinor, 1.0f);
+            if (inRange(my)) DrawPlotLine(dl, ImVec2(left - (m == 5 ? 9.0f : 5.0f) * u, my), ImVec2(left, my), colMinor, 1.0f);
         }
     }
 
@@ -329,6 +326,8 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         auto binToY = [&](double bin) -> float {
             double fullPos = bin / (double)(bins_ - 1);
             double yTop = YAxisTop01(f, s);
+            // White can round into a bin centred just above the zoomed axis.
+            if (bin == std::round(yTop * (bins_ - 1))) fullPos = std::min(fullPos, yTop);
             double sampleUVy = 1.0 - fullPos / yTop;
             double screenUVy = (sampleUVy - f.panY) * f.zoom;
             return top + (float)(screenUVy * graphH);
@@ -379,7 +378,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         const bool hot = grabbed || (draggingRef_ < 0 && f.graphHovered && (onTag || fabsf(io.MousePos.y - y) < 5.0f * u));
         if (hot) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS); refHot = true; }
         const ImU32 col = IM_COL32(255, 210, 90, (int)((hot ? std::max(refAlphaF, 0.85f) : refAlphaF) * 255.0f));
-        dl->AddLine(ImVec2(left, y), ImVec2(right, y), col, std::max(1.0f, s.refLineThickness) + (hot ? 1.0f : 0.0f));
+        DrawPlotLine(dl, ImVec2(left, y), ImVec2(right, y), col, std::max(1.0f, s.refLineThickness) + (hot ? 1.0f : 0.0f));
         // Value tag inside the plot at the left edge, matching the graticule
         // labels' side (those live outside; keeping this inside avoids
         // overlap). Kept legible even when the line itself is set very faint.
@@ -441,13 +440,13 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
             float cr = f.probeRadius;
             if (curMode_ == 0) {
                 double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
-                float y = NitsToScreenY(std::max(0.0, lum) * 80.0, f, s);
+                float y = NitsToScreenY(std::min(std::max(0.0, lum) * 80.0, 10000.0), f, s);
                 DrawProbeRing(dl, ImVec2(px, y), cr, IM_COL32(255, 255, 255, 255));
             } else {
                 const ImU32 cc[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(80, 255, 80, 255), IM_COL32(110, 150, 255, 255) };
                 for (int ch = 0; ch < 3; ++ch) {
                     if (!s.channelEnabled[ch]) continue;
-                    float y = NitsToScreenY(std::max(0.0f, f.probeRGB[ch]) * 80.0, f, s);
+                    float y = NitsToScreenY(std::min(std::max(0.0f, f.probeRGB[ch]) * 80.0, 10000.0), f, s);
                     DrawProbeRing(dl, ImVec2(px, y), cr, cc[ch]);
                 }
             }
