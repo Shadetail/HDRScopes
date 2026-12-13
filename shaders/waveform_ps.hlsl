@@ -5,8 +5,11 @@
 // trace by the real source colour accumulated per cell (Resolve-style).
 //
 // An output pixel that stands for several bins or columns (a panel smaller
-// than the bin grid) shows the strongest of them, so a trace one bin thick is
-// never skipped.
+// than the bin grid) shows their mean count. Every cell under the pixel
+// counts, so a trace one bin thick is never skipped, and the plot is as
+// bright in a small panel as in a large one. (The strongest cell alone would
+// not be: the fullest of ten noisy cells is well above their average, which
+// made a quad-layout waveform half again as bright as a full-window one.)
 
 #include "cell_range.hlsli"
 
@@ -40,7 +43,7 @@ static const float3 kChan[3] = {
 static const float3 kLumaGreen = float3(0.30, 1.0, 0.45);
 static const float3 kWhite     = float3(1.0, 1.0, 1.0);
 
-float Intensity(uint count) { return saturate(1.0 - exp(-(float)count * gGain)); }
+float Intensity(float count) { return saturate(1.0 - exp(-count * gGain)); }
 
 float3 ChannelColor(uint ch)
 {
@@ -75,26 +78,24 @@ float4 PSMain(VSOut i) : SV_Target
     uint chN = (gMode == 0) ? 1u : 3u;
     for (uint ch = 0; ch < chN; ++ch) {
         if (gMode == 1 && !(gChanMask & (1u << ch))) continue;
-        // The fullest of the cells this pixel stands for.
-        uint count = 0;
-        int2 best = int2(c0, b0);
+        // The mean count of the cells this pixel stands for and, for the
+        // tint, the source colour summed over them.
+        const bool tint = (gMode == 0 && gColorize);
+        float sum = 0.0;
+        float3 colSum = float3(0, 0, 0);
         for (int b = b0; b <= b1; ++b)
             for (int c = c0; c <= c1; ++c) {
-                uint n = gBinsTex.Load(int3(c, ch * gBins + b, 0));
-                if (n > count) { count = n; best = int2(c, b); }
+                sum += (float)gBinsTex.Load(int3(c, ch * gBins + b, 0));
+                if (tint) {
+                    colSum.r += (float)gColorTex.Load(int3(c, 0 * gBins + b, 0));
+                    colSum.g += (float)gColorTex.Load(int3(c, 1 * gBins + b, 0));
+                    colSum.b += (float)gColorTex.Load(int3(c, 2 * gBins + b, 0));
+                }
             }
+        float count = sum / (float)((b1 - b0 + 1) * (c1 - c0 + 1));
 
-        float3 traceCol;
-        if (gMode == 0 && gColorize) {
-            // Average source colour accumulated at that cell (normalized, /1023).
-            float sr = gColorTex.Load(int3(best.x, 0 * gBins + best.y, 0));
-            float sg = gColorTex.Load(int3(best.x, 1 * gBins + best.y, 0));
-            float sb = gColorTex.Load(int3(best.x, 2 * gBins + best.y, 0));
-            float n = max((float)count, 1.0);
-            traceCol = saturate(float3(sr, sg, sb) / (n * 1023.0));
-        } else {
-            traceCol = ChannelColor(ch);
-        }
+        // Average source colour of the samples in those cells (normalized, /1023).
+        float3 traceCol = tint ? saturate(colSum / (max(sum, 1.0) * 1023.0)) : ChannelColor(ch);
         rgb += traceCol * Intensity(count);
 
         if (gExtentsPoints) {
