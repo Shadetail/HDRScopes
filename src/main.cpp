@@ -1153,14 +1153,14 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float x = floorf(cx - L.total * 0.5f);
     y = floorf(y);
-    // Optional dark plate behind the readout for legibility. A little over
-    // half opaque: it dims a trace enough for the text to read on it, and the
+    // Optional dark plate behind the readout for legibility. About 70%
+    // opaque: it dims a trace enough for the text to read on it, and the
     // trace still shows through. The outline lies on the plate's edge, so
     // whatever it covers is dimmed twice: a light, mostly clear line shows as
     // a faint rim on black without cutting a dark line through a trace.
     if (s.readoutBg) {
         const ImVec2 p0(x - L.padX, y - L.padY), p1(x + L.total + L.padX, y + L.bh + L.padY);
-        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 143), 9.0f * mu);
+        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 182), 9.0f * mu);
         dl->AddRect(p0, p1, ui::U(ui::col::BorderHi, 0.15f), 9.0f * mu);
     }
 
