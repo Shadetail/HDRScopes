@@ -3,11 +3,13 @@
 // are four independent maxima — the brightest pixel in luminance is not
 // necessarily the brightest in any single channel.
 //
-// Output buffer, 8 uints: { L, R, G, B, sumLo, sumHi, pad, pad }. The peaks
+// Output buffer, 8 uints: { L, R, G, B, fraction, wholeLo, wholeHi, pad }. The peaks
 // are float bit patterns; non-negative IEEE floats compare correctly as uints,
-// so InterlockedMax works. SM5 has no float atomics, so the sum is 64-bit fixed
-// point (16 fractional bits) split over two uints: each group reduces its 64
-// pixels in groupshared memory and adds one 64-bit integer per group.
+// so InterlockedMax works. SM5 has no float atomics, so the sum is fixed point
+// split over three uints: each group reduces its 64 pixels in groupshared
+// memory and adds one number per group. 32 fractional bits, because the
+// average is read to 0.00001 nit and a near-black frame sums to very little
+// per group (16 bits lost up to 0.00002 nits per pixel, several percent there).
 #include "colorspaces.hlsli"
 
 cbuffer PCB : register(b0)
@@ -17,7 +19,7 @@ cbuffer PCB : register(b0)
 };
 
 Texture2D<float4>   gSource : register(t0);
-RWByteAddressBuffer gPeaks  : register(u0); // 32 bytes: L,R,G,B float bits, sumLo, sumHi, pad, pad
+RWByteAddressBuffer gPeaks  : register(u0);
 
 groupshared uint4 sMax[64];
 groupshared float sSum[64];
@@ -58,14 +60,17 @@ void CSPeak(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         gPeaks.InterlockedMax(4,  sMax[0].y, prev);
         gPeaks.InterlockedMax(8,  sMax[0].z, prev);
         gPeaks.InterlockedMax(12, sMax[0].w, prev);
-        // Group sum <= 64 * 65504, so hi <= 63. The power-of-2 scaling and the
-        // subtraction are exact in float, so lo < 2^32 (truncation loses at most
-        // 2^-16 per group). Carry into the high word when the low add wrapped.
+        // Group sum <= 64 * 65504, so the whole part fits a uint with room for
+        // the carry. Each add reports the value it found, which is all a carry
+        // needs: it holds however the groups interleave.
         float s  = sSum[0];
-        uint  hi = (uint)(s * (1.0 / 65536.0));
-        uint  lo = (uint)((s - hi * 65536.0) * 65536.0);
-        gPeaks.InterlockedAdd(16, lo, prev);
-        if (prev + lo < prev) ++hi;
-        if (hi) gPeaks.InterlockedAdd(20, hi, prev);
+        uint whole = (uint)s;
+        uint fraction = (uint)(frac(s) * 4294967296.0);
+        gPeaks.InterlockedAdd(16, fraction, prev);
+        if (prev + fraction < prev) ++whole;
+        if (whole) {
+            gPeaks.InterlockedAdd(20, whole, prev);
+            if (prev + whole < prev) gPeaks.InterlockedAdd(24, 1u);
+        }
     }
 }

@@ -5,7 +5,7 @@
 namespace {
 struct PCB { INT cropX, cropY, cropW, cropH; UINT srcW, srcH, p0, p1; };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
-constexpr UINT kBufBytes = 32;  // 8 uints: { L, R, G, B, sumLo, sumHi, pad, pad }
+constexpr UINT kBufBytes = 32;  // { L, R, G, B, fraction, wholeLo, wholeHi, pad }
 }
 
 bool PeakMeter::Init(ID3D11Device* device) {
@@ -71,28 +71,34 @@ bool PeakMeter::Measure(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
     ID3D11ShaderResourceView* nSRV[] = { nullptr };
     context_->CSSetShaderResources(0, 1, nSRV);
 
-    // Copy this frame's result; read the one copied a frame ago (GPU is done
-    // with it, so this Map doesn't stall). Remember the pixel count that copy
-    // was summed over — the crop may change before it is read back.
+    // Copy this frame's result and read the one copied earlier. Remember the
+    // pixel count that copy was summed over — the crop may change before it
+    // is read back.
     int writeIdx = writeIdx_;
     int readIdx = 1 - writeIdx_;
     context_->CopyResource(staging_[writeIdx].Get(), buf_.Get());
     pending_[writeIdx] = true;
     pendingPx_[writeIdx] = (uint64_t)cropW * (uint64_t)cropH;
-    writeIdx_ = readIdx;
 
-    // DO_NOT_WAIT: in the rare case the GPU hasn't finished that copy yet, keep
-    // showing the previous value instead of stalling the frame.
-    if (pending_[readIdx] &&
-        SUCCEEDED(context_->Map(staging_[readIdx].Get(), 0, D3D11_MAP_READ,
-                                D3D11_MAP_FLAG_DO_NOT_WAIT, &ms))) {
+    // DO_NOT_WAIT: when the GPU hasn't finished the earlier copy yet, keep
+    // showing the previous value instead of stalling the frame - and keep that
+    // copy to try again next frame (this frame's result overwrites the same
+    // buffer meanwhile). Swapping regardless would overwrite each copy before
+    // it is ever read while the GPU runs a frame or more behind, as it does
+    // next to a GPU-bound game, and the readout would freeze on an old value.
+    if (!pending_[readIdx]) {
+        writeIdx_ = readIdx;
+    } else if (SUCCEEDED(context_->Map(staging_[readIdx].Get(), 0, D3D11_MAP_READ,
+                                       D3D11_MAP_FLAG_DO_NOT_WAIT, &ms))) {
         const uint32_t* bits = (const uint32_t*)ms.pData;
         for (int i = 0; i < 4; ++i) memcpy(&last_[i], &bits[i], sizeof(float));
-        // Luminance sum: 64-bit fixed point with 16 fractional bits (see the shader).
-        const double sum = (double)(((uint64_t)bits[5] << 32) | bits[4]) / 65536.0;
+        // Luminance sum: fixed point, 32 fractional bits below a 64-bit whole
+        // part (see the shader).
+        const double sum = (double)(((uint64_t)bits[6] << 32) | bits[5]) + bits[4] / 4294967296.0;
         lastAvg_ = (float)(sum / (double)pendingPx_[readIdx]);
         context_->Unmap(staging_[readIdx].Get(), 0);
         pending_[readIdx] = false;
+        writeIdx_ = readIdx;
         haveLast_ = true;
     }
     if (haveLast_) { memcpy(outLRGB, last_, sizeof(last_)); outAvgLum = lastAvg_; return true; }

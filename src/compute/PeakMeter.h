@@ -3,7 +3,8 @@
 //
 // Double-buffered + non-blocking like PixelProbe: each frame dispatches the
 // reduction and copies the result into one staging buffer, then maps the OTHER
-// (copied a frame earlier, so the GPU is done). Values are ~1 frame stale.
+// (copied earlier) without waiting. Values are a frame stale, more while the
+// GPU is running behind.
 #pragma once
 
 #include "util/Common.h"
@@ -13,6 +14,8 @@
 class PeakMeter {
 public:
     bool Init(ID3D11Device* device);
+    // Forget the in-flight and last results (the source went away or changed).
+    void Reset() { pending_[0] = pending_[1] = haveLast_ = false; }
     // outLRGB = { max luminance, max R, max G, max B } over the crop (scRGB);
     // outAvgLum = mean luminance of every crop pixel (scRGB).
     bool Measure(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
