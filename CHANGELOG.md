@@ -36,6 +36,11 @@ so every release ships with a readable summary.
   scopes go blank instead of freezing on its last image; the peak / average
   readout can no longer get stuck on an old value while a game saturates
   the GPU.
+- A Window or Rect region that isn't on the captured display (the window
+  was closed or minimized, the rectangle is on another monitor) no longer
+  falls back to scoping the whole monitor, which looked like a measurement
+  of the region. The scopes are blank and say why, as they do when the
+  display can't be captured.
 - "Per pixel" quality really reads every pixel of regions taller than 4320
   px (a 5K monitor in portrait) in the histogram, vectorscope and CIE scope.
 - Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets

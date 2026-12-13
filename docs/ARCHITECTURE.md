@@ -21,6 +21,13 @@ texture) → `IScope::Render` (render-side resolve into an offscreen RT) →
 `ScopePanel` (HDR-preserving image draw + `DrawOverlay` graticule/labels/
 probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
 
+- A region or display that isn't available is never replaced by something
+  else to scope. When the chosen region has no pixels on the captured output
+  (window closed, hidden or minimized, rectangle on another monitor), or the
+  output can't be captured, the main loop passes the scopes no source and
+  draws the reason where they would be (`g_emptyTitle` / `DrawEmptyState` in
+  `main.cpp`). One exception remains: at start-up a saved display index that
+  no longer exists falls back to the first attached display (`SelectOutput`).
 - `util/Settings` persists everything (plus window placement) to a
   `settings.ini` next to the exe — local-first/portable — falling back to
   `%LOCALAPPDATA%\HDRScopes` when the exe's folder isn't writable; a pre-1.0.1

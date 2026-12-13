@@ -79,6 +79,12 @@ ScopePanel    g_panels[4];
 HWND          g_hwnd = nullptr;
 int           g_lastCropW = 0, g_lastCropH = 0; // for the quality readout
 bool          g_displayChanged = false;         // WM_DISPLAYCHANGE since the last capture
+// Why nothing is being scoped, when nothing is: drawn in place of the scopes.
+// An unavailable region or display is never replaced by something else to
+// scope, which would pass for a measurement of what was asked for.
+const char*   g_emptyTitle = nullptr;           // what is wrong (null: scoping normally)
+const char*   g_emptyHint = nullptr;            // what to do about it
+bool          g_emptyIsRegion = false;          // the region is the reason, not the capture
 bool          g_resize = false; UINT g_resizeW = 0, g_resizeH = 0;
 bool          g_wasMaximized = false;
 bool          g_sessionLocked = false, g_sessionNotifications = false;
@@ -137,19 +143,11 @@ static std::wstring PickedWindowTitle() {
 }
 
 // True only when Window mode is actually cropping the captured output to the
-// picked window. A live window can still resolve to no captured pixels (for
-// example, when it is wholly on another monitor), in which case the main crop
-// path falls back to the full source.
+// picked window, going by the crop the frame loop resolved: a second query
+// could disagree with it while the window moves across the display's edge.
 static bool PickedWindowCropActive() {
-    if (g_set.regionMode != 1 || !PickedWindowAlive() ||
-        (g_set.debugShowTestPattern && g_set.useTestPattern))
-        return false;
-    Region region;
-    region.mode = RegionMode::Window;
-    region.targetWindow = g_pickedWindow;
-    int x, y, w, h;
-    return region.ResolveToTexel(g_capture.DesktopRect(), g_capture.Width(), g_capture.Height(),
-                                 x, y, w, h);
+    return g_set.regionMode == 1 && g_lastCropW > 0 &&
+           !(g_set.debugShowTestPattern && g_set.useTestPattern);
 }
 
 // Suffix the native title bar with the scoped window so what's being monitored
@@ -414,28 +412,30 @@ static void SettingsSourceTab() {
             const auto left = (long long)g_pickArmUntil - (long long)GetTickCount64();
             ImGui::Text("Hover the target window\xE2\x80\xA6 %.1f s", std::max(0LL, left) / 1000.0);
         }
-        // Confirm what the pick grabbed. Without a live target the region
-        // resolver falls back to the full monitor, so say that too.
+        // Confirm what the pick grabbed. Without a window on the captured
+        // display nothing is scoped (the scopes say so too).
         std::wstring wt = PickedWindowTitle();
-        if (!wt.empty() && PickedWindowCropActive()) {
+        if (g_set.debugShowTestPattern && g_set.useTestPattern) {
+            ui::Hint("Test pattern active - scoping the full source");
+        } else if (!wt.empty() && PickedWindowCropActive()) {
             char u8[256];
             WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), -1, u8, sizeof(u8), nullptr, nullptr);
             ImGui::TextWrapped("Scoping: %s", u8);
-        } else {
-            const char* fallback = "No window picked - scoping the full monitor";
-            if (g_pickedWindow && !PickedWindowAlive())
-                fallback = "Picked window closed - scoping the full monitor";
-            else if (g_set.debugShowTestPattern && g_set.useTestPattern)
-                fallback = "Test pattern active - scoping the full source";
-            else if (g_pickedWindow)
-                fallback = "Picked window is off the captured monitor - scoping the full monitor";
-            ui::Hint(fallback);
+        } else if (g_emptyIsRegion) {
+            char why[160]; snprintf(why, sizeof(why), "%s - nothing is scoped", g_emptyTitle);
+            ui::Hint(why);
         }
     } else if (g_set.regionMode == 2) {
         ui::Hint("Left, top, width, height (desktop pixels)");
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputInt4("##rect", g_set.dragRect);
         UiTip("The captured rectangle in desktop coordinates: left, top, width, height.");
+        if (g_set.debugShowTestPattern && g_set.useTestPattern) {
+            ui::Hint("Test pattern active - scoping the full source");
+        } else if (g_emptyIsRegion) {
+            char why[160]; snprintf(why, sizeof(why), "%s - nothing is scoped", g_emptyTitle);
+            ui::Hint(why);
+        }
     }
 
     ui::Section("Sampling");
@@ -803,6 +803,46 @@ static ControlRect PlacePanelChips(ImVec2 pos, ImVec2 size, float left, float ri
 // badge says which of the two it is. The optional average luminance is a
 // region statistic, so it trails the channels in both modes. Values sit in
 // fixed-width cells, so the block neither shifts nor resizes as they change.
+// Text word-wrapped to `wrap` (a '\n' also breaks) and centred on cx line by
+// line. Returns its height; only measures when dl is null.
+static float CenteredText(ImDrawList* dl, ImFont* f, float cx, float y, float wrap, ImU32 col, const char* text) {
+    const char* s = text;
+    const char* const end = text + strlen(text);
+    float h = 0.0f;
+    while (s < end) {
+        const char* e = f->CalcWordWrapPositionA(1.0f, s, end, wrap);
+        if (const char* nl = (const char*)memchr(s, '\n', (size_t)(e - s))) e = nl;
+        else if (e == s) ++e;  // a word wider than the wrap: keep moving
+        if (dl) {
+            const ImVec2 sz = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0.0f, s, e);
+            dl->AddText(f, f->FontSize, ImVec2(floorf(cx - sz.x * 0.5f), floorf(y + h)), col, s, e);
+        }
+        h += f->FontSize;
+        s = e;
+        if (s < end && *s == '\n') ++s;
+        while (s < end && *s == ' ') ++s;
+    }
+    return h;
+}
+
+// Shown in place of the scopes while nothing is being scoped: what is wrong,
+// and under it what to do, centred in the given panel.
+static void DrawEmptyState(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const char* title, const char* hint) {
+    const float u = UiScale();
+    ImFont* tf = ui::Font(UiFont::Large);
+    ImFont* hf = ui::Font(UiFont::Body);
+    const float wrap = std::clamp((p1.x - p0.x) - 48.0f * u, 120.0f * u, 620.0f * u);
+    const float gap = 8.0f * u;
+    const float th = CenteredText(nullptr, tf, 0.0f, 0.0f, wrap, 0, title);
+    const float hh = hint ? gap + CenteredText(nullptr, hf, 0.0f, 0.0f, wrap, 0, hint) : 0.0f;
+    const float cx = (p0.x + p1.x) * 0.5f;
+    const float y = (p0.y + p1.y) * 0.5f - (th + hh) * 0.5f;
+    dl->PushClipRect(p0, p1, true);
+    CenteredText(dl, tf, cx, y, wrap, ui::U(ui::col::Text), title);
+    if (hint) CenteredText(dl, hf, cx, y + th + gap, wrap, ui::U(ui::col::TextFaint), hint);
+    dl->PopClipRect();
+}
+
 static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float sdrNits,
                              const float peakLRGB[4], float avgLum, bool peaksValid,
                              ImVec2 a0, ImVec2 a1, ImVec2 area0, ImVec2 area1,
@@ -1147,6 +1187,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     bool occluded = false;  // the last Present reported DXGI_STATUS_OCCLUDED
     int whiteOutputIndex = -1;
     bool whiteOutputHDR = false;
+    ULONGLONG captureMissingSince = 0;  // when the display stopped giving frames (0: it gives them)
+    int captureMissingOutput = -1;
     bool running = true;
     while (running) {
         MSG msg;
@@ -1186,12 +1228,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // Flip-model Present does not reliably report occlusion. Minimize
         // and session lock have independent Win32 signals.
         if (IsIconic(hwnd) || g_sessionLocked) {
+            captureMissingSince = 0;  // (time spent idle is not time spent failing)
             MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             QueryPerformanceCounter(&prev);
             continue;
         }
         if (occluded) {
-            if (g_d3d.Present(false, true) == DXGI_STATUS_OCCLUDED) { Sleep(50); continue; }
+            if (g_d3d.Present(false, true) == DXGI_STATUS_OCCLUDED) { captureMissingSince = 0; Sleep(50); continue; }
             occluded = false;
             QueryPerformanceCounter(&prev);
         }
@@ -1209,19 +1252,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             outRect = g_capture.DesktopRect();
         }
 
-        // A readback still in flight belongs to the source it was taken from:
-        // drop it when the source goes away or is replaced, so the readout
-        // never shows the previous source's numbers. A same-size monitor
-        // switch can reuse the SRV without a blank frame in between.
-        static const ID3D11ShaderResourceView* measuredSource = nullptr;
-        static UINT64 measuredSerial = 0;
-        const UINT64 serial = usingTest ? 0 : g_capture.SourceSerial();
-        if (srcSRV != measuredSource || serial != measuredSerial) {
-            measuredSource = srcSRV;
-            measuredSerial = serial;
-            g_peaks.Reset();
-            g_probe.Reset();
-        }
+        // A display that can't be captured (disconnected, on another GPU): the
+        // scopes are blank then, and say why once it has lasted. The capture
+        // also drops out for a moment around every display change, and a
+        // display just switched to gets the same moment.
+        const bool captureMissing = !usingTest && !srcSRV;
+        if (!captureMissing) captureMissingSince = 0;
+        else if (!captureMissingSince || captureMissingOutput != g_capture.OutputIndex()) captureMissingSince = now;
+        captureMissingOutput = g_capture.OutputIndex();
 
         // AcquireFrame can rediscover a moved output or an HDR mode change.
         if (now - g_lastSdrQuery > 1000 || whiteOutputIndex != g_capture.OutputIndex() || whiteOutputHDR != g_capture.IsHDR()) {
@@ -1240,7 +1278,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         }
         float uiB = (g_d3d.IsHDR() && g_set.uiFollowSdrWhite) ? (g_uiSdrWhiteNits / 80.0f) : 1.0f;
         ImGui_ImplDX11_SetUIBrightness(uiB);
-        UpdateTitleBar();
 
         // ---- Region crop ----
         Region region; region.mode = (RegionMode)g_set.regionMode;
@@ -1251,9 +1288,64 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             region.desktopRect = { g_set.dragRect[0], g_set.dragRect[1], edge(g_set.dragRect[0], g_set.dragRect[2]), edge(g_set.dragRect[1], g_set.dragRect[3]) };
         }
         int cx = 0, cy = 0, cw = (int)srcW, ch = (int)srcH;
-        if (!(usingTest || g_set.regionMode == 0))
-            if (!region.ResolveToTexel(outRect, srcW, srcH, cx, cy, cw, ch)) { cx = cy = 0; cw = srcW; ch = srcH; }
+        g_emptyTitle = g_emptyHint = nullptr; g_emptyIsRegion = false;
+        if (captureMissing) {
+            if (now - captureMissingSince >= 1000) {
+                g_emptyTitle = "This display can't be captured right now";
+                g_emptyHint = "It may be disconnected, or connected to a different GPU than the one "
+                              "HDRScopes runs on.\nHDRScopes keeps trying.";
+            }
+        } else if (!usingTest && g_set.regionMode != 0 &&
+                   !region.ResolveToTexel(outRect, srcW, srcH, cx, cy, cw, ch)) {
+            // No part of the chosen region is on this display. Nothing is
+            // scoped: the whole display in its place would look like a
+            // measurement of the region.
+            srcSRV = nullptr; cx = cy = cw = ch = 0;
+            g_emptyIsRegion = true;
+            if (g_set.regionMode == 2 && (g_set.dragRect[2] <= 0 || g_set.dragRect[3] <= 0)) {
+                g_emptyTitle = "The selected rectangle has no area";
+                g_emptyHint = "Enter a positive width and height under Settings > Source.";
+            } else if (g_set.regionMode == 2) {
+                g_emptyTitle = "The selected rectangle is not on the captured display";
+                g_emptyHint = "Select a region or another display under Settings > Source, or set Region to Full.";
+            } else if (!g_pickedWindow) {
+                g_emptyTitle = "No window picked";
+                g_emptyHint = "Pick the window to scope under Settings > Source, or set Region to Full.";
+            } else if (!PickedWindowAlive()) {
+                g_emptyTitle = "The picked window was closed";
+                g_emptyHint = "Pick another window under Settings > Source, or set Region to Full.";
+            } else {
+                g_emptyTitle = "The picked window is not on the captured display";
+                g_emptyHint = "It may be minimized, hidden, or on another monitor or virtual desktop.\n"
+                              "Scoping resumes when it is back.";
+            }
+        }
         g_lastCropW = cw; g_lastCropH = ch;
+        UpdateTitleBar();
+
+        // A readback still in flight belongs to the source it was taken from:
+        // drop it when the source goes away or is replaced, so the readout
+        // never shows the previous source's numbers. A same-size monitor
+        // switch can reuse the SRV without a blank frame in between. A new
+        // selection (region mode, rectangle, picked window) starts clean as
+        // well; a window that merely moves keeps its readout running.
+        static const ID3D11ShaderResourceView* measuredSource = nullptr;
+        static UINT64 measuredSerial = 0;
+        static int measuredMode = 0, measuredRect[4] = { 0, 0, 0, 0 };
+        static HWND measuredWindow = nullptr;
+        const UINT64 serial = usingTest ? 0 : g_capture.SourceSerial();
+        const HWND window = g_set.regionMode == 1 ? g_pickedWindow : nullptr;
+        const bool reselected = g_set.regionMode != measuredMode || window != measuredWindow ||
+                                (g_set.regionMode == 2 && memcmp(g_set.dragRect, measuredRect, sizeof(measuredRect)) != 0);
+        if (srcSRV != measuredSource || serial != measuredSerial || reselected) {
+            measuredSource = srcSRV;
+            measuredSerial = serial;
+            measuredMode = g_set.regionMode;
+            measuredWindow = window;
+            memcpy(measuredRect, g_set.dragRect, sizeof(measuredRect));
+            g_peaks.Reset();
+            g_probe.Reset();
+        }
 
         // Optional source blur (scopes read the blurred texture; the probe below
         // still reads the original pixels for an accurate readout).
@@ -1414,6 +1506,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         }
         for (int i = 0; i < count; ++i)
             g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB, overControls, g_ctrlAlpha);
+        if (g_emptyTitle) {
+            // In the largest panel: its middle is clear of the dividers and of
+            // every panel's chip, wherever the layout puts them. Largest by
+            // what shows: a sidebar too wide to dock lies over the plots.
+            const float visX = g_showControls ? std::min(area1.x, full1.x - sidebarW) : area1.x;
+            auto right = [&](int i) { return std::max(r0[i].x, std::min(r1[i].x, visX)); };
+            auto size = [&](int i) { return (right(i) - r0[i].x) * (r1[i].y - r0[i].y); };
+            int big = 0;
+            for (int i = 1; i < count; ++i) if (size(i) > size(big) + 1.0f) big = i;
+            DrawEmptyState(ImGui::GetWindowDrawList(), r0[big], ImVec2(right(big), r1[big].y), g_emptyTitle, g_emptyHint);
+        }
 
         // Hairline dividers in the gaps between panels (no boxes: the plots
         // run to the window edge).

@@ -20,12 +20,21 @@ struct Region {
     bool ResolveToTexel(const RECT& outputDesktopRect, UINT texW, UINT texH,
                         int& outX, int& outY, int& outW, int& outH) const {
         RECT r = desktopRect;
-        if (mode == RegionMode::Window && targetWindow && IsWindow(targetWindow)) {
+        if (mode == RegionMode::Window) {
+            // A hidden window can retain its bounds. On another virtual
+            // desktop it can even have WS_VISIBLE while the shell cloaks it.
+            DWORD cloaked = 0;
+            if (!targetWindow || !IsWindowVisible(targetWindow) || IsIconic(targetWindow) ||
+                (SUCCEEDED(DwmGetWindowAttribute(targetWindow, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)) {
+                outX = outY = outW = outH = 0;
+                return false;
+            }
             // The visible frame. GetWindowRect also covers the invisible
             // resize borders of a Windows 10/11 window, several pixels of
             // whatever lies behind it on the left, right and bottom.
-            if (FAILED(DwmGetWindowAttribute(targetWindow, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
-                GetWindowRect(targetWindow, &r);
+            if (FAILED(DwmGetWindowAttribute(targetWindow, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) &&
+                !GetWindowRect(targetWindow, &r))
+                r = {};
         }
         if (mode == RegionMode::FullOutput) {
             outX = 0; outY = 0; outW = (int)texW; outH = (int)texH;
