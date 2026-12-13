@@ -1628,9 +1628,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         ImVec2 scopeArea0 = area0;
 
         // Quad layout: when one column holds only fixed-aspect scopes
-        // (vectorscope/CIE) and the other only stretchy ones, shift the
-        // vertical split so the square column gets exactly the width its
-        // graphs can use and the stretchy column takes the reclaimed space.
+        // (vectorscope/CIE) and the other has a stretchy one, shift the
+        // vertical split so the square column gets just the width its graphs
+        // can use and the stretchy column takes the reclaimed space.
         // Never below 50% for the stretchy column (narrow windows stay 50/50).
         // Stacked: the same transposed — panel indices {0,2} form the top row,
         // {1,3} the bottom, and it's the horizontal divider that moves.
@@ -1638,6 +1638,32 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         float split = -1.0f;
         // Layout uses the margins and aspect ratios of this frame's scopes.
         for (int i = 0; i < count; ++i) g_panels[i].EnsureScope(g_set.panelScope[i]);
+
+        // Each panel's scope picker sits at its top-left, right of the scope's
+        // left label margin (the waveform's nit labels) so it never covers the
+        // numbers. A zoomed panel shows its zoom next to it.
+        const float chipH = kChipH * u, chipTop = 10.0f * u;
+        auto panelChipX = [&](int i) {
+            float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
+            return (std::max(ml, 2.0f) + 8.0f) * u;
+        };
+
+        // Top-right toolbar geometry (the readout needs it to dodge the buttons):
+        // [zoom] | [1][2][4] | [Settings]. It shares the top-right panel's
+        // first row with that panel's chip; when the panel is too narrow for
+        // both, Settings drops its label (setW = layW).
+        const float tbH = 32.0f * u, tbPad = 3.0f * u, btnH = tbH - tbPad * 2.0f, sepW = 9.0f * u;
+        const float zoomW = ImGui::CalcTextSize("00.00\xC3\x97").x + 39.0f * u;
+        const float layW = 30.0f * u;
+        const float setWFull = ImGui::CalcTextSize("Settings").x + 41.0f * u;
+        const float tbRest = tbPad * 2.0f + zoomW + sepW + layW * 3.0f + sepW;
+        // Panel width at which panel i's chip clears its right-hand neighbour,
+        // or (setW > 0) the toolbar with a Settings button that wide.
+        auto firstRowW = [&](int i, float setW) {
+            const float chip = panelChipX(i) + ScopeChipWidth(g_set.panelScope[i]);
+            return setW > 0.0f ? chip + 16.0f * u + tbRest + setW + 10.0f * u : chip + 8.0f * u;
+        };
+
         if (count == 4) {
             const float pad = 2.0f;  // matches LayoutRects
             // Divider axis: x across columns, or y across stacked rows. cell
@@ -1650,6 +1676,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 return (ia > 0.0f && ib > 0.0f) ? std::max(ia, ib) : 0.0f;
             };
             float first = pairIdeal(0, 2), second = pairIdeal(1, 3);  // left/right, or top/bottom
+            // In a short window the squares are narrower than the controls
+            // above them: a column also keeps the width its panels' first
+            // rows need (the top-right one holds the compact toolbar too), so
+            // no chip has to drop below the toolbar or onto the next panel.
+            // Stacked, the divider moves rows, which leaves the widths alone.
+            if (!stacked) {
+                if (first > 0.0f)  first = std::max({ first, firstRowW(0, 0.0f), firstRowW(2, 0.0f) });
+                if (second > 0.0f) second = std::max({ second, firstRowW(1, layW), firstRowW(3, 0.0f) });
+            }
             float mid = (lo + hi) * 0.5f;
             if (second > 0.0f && first <= 0.0f)      split = std::max(mid, hi - pad - second);
             else if (first > 0.0f && second <= 0.0f) split = std::min(mid, lo + pad + first);
@@ -1659,29 +1694,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // The panel the settings sidebar is editing (Scopes tab), or -1.
         const int editing = (g_showControls && g_settingsTab == 1) ? std::clamp(g_settingsPanel, 0, count - 1) : -1;
 
-        // Each panel's scope picker sits at its top-left, right of the scope's
-        // left label margin (the waveform's nit labels) so it never covers the
-        // numbers. A zoomed panel shows its zoom next to it.
-        const float chipH = kChipH * u, chipTop = 10.0f * u;
-        auto panelChipX = [&](int i) {
-            float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
-            return (std::max(ml, 2.0f) + 8.0f) * u;
-        };
-
-        // Top-right toolbar geometry (the readout needs it to dodge the buttons):
-        // [zoom] | [1][2][4] | [Settings].
-        const float tbH = 32.0f * u, tbPad = 3.0f * u, btnH = tbH - tbPad * 2.0f, sepW = 9.0f * u;
-        const float zoomW = ImGui::CalcTextSize("00.00\xC3\x97").x + 39.0f * u;
-        const float layW = 30.0f * u;
-        // The toolbar shares the top-right panel's first row with that panel's
-        // chip; when the panel is too narrow for both, Settings drops its label.
+        // The panel whose first row the toolbar shares.
         int trp = 0;
         for (int i = 1; i < count; ++i)
             if (r0[i].y < r0[0].y + 1.0f && r1[i].x > r1[trp].x) trp = i;
-        const float setWFull = ImGui::CalcTextSize("Settings").x + 41.0f * u;
-        const float tbRest = tbPad * 2.0f + zoomW + sepW + layW * 3.0f + sepW;
-        const bool tbCompact = (r1[trp].x - r0[trp].x) <
-                               panelChipX(trp) + ScopeChipWidth(g_set.panelScope[trp]) + 16.0f * u + tbRest + setWFull + 10.0f * u;
+        const bool tbCompact = (r1[trp].x - r0[trp].x) < firstRowW(trp, setWFull);
         const float setW = tbCompact ? layW : setWFull;
         const float tbW = tbRest + setW;
         const float stripX = area1.x - tbW - 10.0f * u, stripY = area0.y + chipTop - 3.0f * u;
