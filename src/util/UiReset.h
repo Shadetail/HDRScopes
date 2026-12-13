@@ -74,17 +74,20 @@ inline UiTipQuiet& UiTipQuietZone() { static UiTipQuiet q; return q; }
 inline void UiTip(const char* text, ImVec2 zoneMin, ImVec2 zoneMax) {
     if (!UiTipsEnabled()) return;
     UiTipQuiet& quiet = UiTipQuietZone();
-    const bool over = ImGui::IsMouseHoveringRect(zoneMin, zoneMax);
     const bool anyDown = ImGui::IsAnyMouseDown();
-    auto mine = [&] {
-        return quiet.set && quiet.min.x == zoneMin.x && quiet.min.y == zoneMin.y &&
-               quiet.max.x == zoneMax.x && quiet.max.y == zoneMax.y;
-    };
-    if (over && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2)))
-        quiet = { zoneMin, zoneMax, true };
-    else if (mine() && !over && !anyDown)
-        quiet.set = false;  // (a drag that wanders off the control and back does not count as leaving)
-    if (anyDown || mine()) return;
+    if (anyDown) {
+        bool pressed = false;  // this frame, any button
+        for (int b = 0; b < ImGuiMouseButton_COUNT; ++b) pressed |= ImGui::IsMouseClicked(b);
+        if (pressed && ImGui::IsMouseHoveringRect(zoneMin, zoneMax)) quiet = { zoneMin, zoneMax, true };
+        return;
+    }
+    // The pointer has left the pressed control. Checked by every caller, on
+    // the bare rectangle: that control may have scrolled away or be in
+    // another window by now. (Not while a button is down: a drag that wanders
+    // off the control and back is not leaving it.)
+    if (quiet.set && !ImGui::IsMouseHoveringRect(quiet.min, quiet.max, false)) quiet.set = false;
+    if (quiet.set && quiet.min.x == zoneMin.x && quiet.min.y == zoneMin.y &&
+        quiet.max.x == zoneMax.x && quiet.max.y == zoneMax.y) return;
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
     const float u = UiScale();
     const float wrapW = ImGui::GetFontSize() * 19.0f;

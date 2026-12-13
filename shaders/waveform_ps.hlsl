@@ -85,8 +85,9 @@ float4 PSMain(VSOut i) : SV_Target
         float3 colSum = float3(0, 0, 0);
         for (int b = b0; b <= b1; ++b)
             for (int c = c0; c <= c1; ++c) {
-                sum += (float)gBinsTex.Load(int3(c, ch * gBins + b, 0));
-                if (tint) {
+                uint n = gBinsTex.Load(int3(c, ch * gBins + b, 0));
+                sum += (float)n;
+                if (tint && n > 0) {  // (an empty cell has no colour to add)
                     colSum.r += (float)gColorTex.Load(int3(c, 0 * gBins + b, 0));
                     colSum.g += (float)gColorTex.Load(int3(c, 1 * gBins + b, 0));
                     colSum.b += (float)gColorTex.Load(int3(c, 2 * gBins + b, 0));
