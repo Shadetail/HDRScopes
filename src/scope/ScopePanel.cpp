@@ -30,28 +30,26 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
     const float mu = UiScale();
     ImVec2 g0(panelP0.x + m.l * mu, panelP0.y + m.t * mu);
     ImVec2 g1(panelP1.x - m.r * mu, panelP1.y - m.b * mu);
-    float gw = g1.x - g0.x, gh = g1.y - g0.y;
-    float aspect = scope_->AspectRatio();
-    if (aspect > 0.0f && gw > 0 && gh > 0) {
-        // Centered square (or aspect) graph.
-        float side = std::min(gw, gh * aspect);
-        float w = side, h = side / aspect;
-        float cx = (g0.x + g1.x) * 0.5f, cy = (g0.y + g1.y) * 0.5f;
-        g0 = ImVec2(cx - w * 0.5f, cy - h * 0.5f);
-        g1 = ImVec2(cx + w * 0.5f, cy + h * 0.5f);
-        gw = w; gh = h;
-    }
-    if (gw < 8 || gh < 8) return;
-
     // Snap the plot to whole screen pixels. The resolve shaders keep every
     // bin on screen only for the tap phase a whole-pixel rect gives: at 2x a
     // plot that starts a quarter pixel off is sampled at texel centres, which
     // skips every other texel and any one-texel trace on it, and a fractional
     // size lets that phase drift across the plot. Layout splits and scaled
-    // margins produce such rects all the time.
+    // margins produce such rects all the time. (Each edge is rounded on its
+    // own: rounding an origin and a size could push the far edge a pixel out.)
     g0 = ImVec2(std::round(g0.x), std::round(g0.y));
-    gw = std::round(gw); gh = std::round(gh);
-    g1 = ImVec2(g0.x + gw, g0.y + gh);
+    g1 = ImVec2(std::round(g1.x), std::round(g1.y));
+    float gw = g1.x - g0.x, gh = g1.y - g0.y;
+    float aspect = scope_->AspectRatio();
+    if (aspect > 0.0f && gw > 0 && gh > 0) {
+        // Centered square (or aspect) graph, still on whole pixels.
+        float side = std::min(gw, gh * aspect);
+        float w = std::floor(side), h = std::floor(side / aspect);
+        g0 = ImVec2(g0.x + std::floor((gw - w) * 0.5f), g0.y + std::floor((gh - h) * 0.5f));
+        g1 = ImVec2(g0.x + w, g0.y + h);
+        gw = w; gh = h;
+    }
+    if (gw < 8 || gh < 8) return;
 
     // Supersample the offscreen RT then let ImGui's linear sampler downsample it
     // when drawn at panel size — anti-aliases the trace / zoom scaling.

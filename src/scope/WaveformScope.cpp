@@ -326,8 +326,11 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         auto binToY = [&](double bin) -> float {
             double fullPos = bin / (double)(bins_ - 1);
             double yTop = YAxisTop01(f, s);
-            // White can round into a bin centred just above the zoomed axis.
-            if (bin == std::round(yTop * (bins_ - 1))) fullPos = std::min(fullPos, yTop);
+            // White can round into a bin centred just above the zoomed axis:
+            // the resolve draws such a bin in the top row (cell_range.hlsli,
+            // ENDPOINT_SLACK), so the envelope stays on the axis top with it.
+            const double kEndpointSlack = 0.1;
+            if (bin - 0.5 - kEndpointSlack <= yTop * (bins_ - 1)) fullPos = std::min(fullPos, yTop);
             double sampleUVy = 1.0 - fullPos / yTop;
             double screenUVy = (sampleUVy - f.panY) * f.zoom;
             return top + (float)(screenUVy * graphH);

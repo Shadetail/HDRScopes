@@ -1166,8 +1166,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
         if (g_resize) {
             g_d3d.Resize(g_resizeW, g_resizeH);
-            // No back buffer to draw to (the resize failed): try again shortly.
-            if (!g_d3d.BackBufferRTV()) { Sleep(50); continue; }
+            // ResizeBuffers can fail yet leave a usable view of the old
+            // buffer. ImGui already uses the new client size, so retry.
+            if (!g_d3d.BackBufferRTV() || (g_resizeW && g_resizeH &&
+                (g_d3d.Width() != g_resizeW || g_d3d.Height() != g_resizeH))) {
+                Sleep(50);
+                continue;
+            }
             ImGui_ImplDX11_InvalidateDeviceObjects(); ImGui_ImplDX11_CreateDeviceObjects();
             g_resize = false;
         }
@@ -1206,11 +1211,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
         // A readback still in flight belongs to the source it was taken from:
         // drop it when the source goes away or is replaced, so the readout
-        // never shows the previous source's numbers. (Identity only; the
-        // pointer is never dereferenced.)
+        // never shows the previous source's numbers. A same-size monitor
+        // switch can reuse the SRV without a blank frame in between.
         static const ID3D11ShaderResourceView* measuredSource = nullptr;
-        if (srcSRV != measuredSource) {
+        static UINT64 measuredSerial = 0;
+        const UINT64 serial = usingTest ? 0 : g_capture.SourceSerial();
+        if (srcSRV != measuredSource || serial != measuredSerial) {
             measuredSource = srcSRV;
+            measuredSerial = serial;
             g_peaks.Reset();
             g_probe.Reset();
         }

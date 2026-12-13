@@ -200,6 +200,7 @@ bool CaptureSource::CreateDuplicator() {
 void CaptureSource::ReleaseDuplicator() {
     if (dup_ && frameHeld_) { dup_->ReleaseFrame(); frameHeld_ = false; }
     dup_.Reset();
+    ++sourceSerial_;
     // Without a duplicator there is no live image. Getting one back can fail
     // for as long as the display is unplugged or held by something else, and
     // the last frame must not stand in as current all that while: only a
@@ -234,6 +235,7 @@ bool CaptureSource::EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt, bool renderTa
         if (cur.Width == w && cur.Height == h && cur.Format == texFmt && cur.BindFlags == bind) return true;
     }
     hasFrame_ = false;
+    ++sourceSerial_;  // A new SRV could also reuse the old address.
     tex_.Reset();
     srv_.Reset();
     rtv_.Reset();

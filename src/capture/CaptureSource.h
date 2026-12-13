@@ -51,6 +51,8 @@ public:
     // Bumps each time a new desktop frame is copied (cursor-only updates don't
     // count), so callers can tell a genuinely fresh frame from a reused one.
     UINT64 FrameSerial() const { return frameSerial_; }
+    // Changes even when a replacement duplicator reuses the same texture.
+    UINT64 SourceSerial() const { return sourceSerial_; }
 
     // Enumerate outputs for the picker UI. Returns count; fills names/rects.
     struct OutputInfo { std::wstring name; RECT rect; bool hdr; int index; };
@@ -94,6 +96,7 @@ private:
     bool  hasFrame_ = false;
     bool  frameHeld_ = false;
     UINT64 frameSerial_ = 0;
+    UINT64 sourceSerial_ = 0;
     int   curOutputIndex_ = -1;
     POINT requestedPoint_ = {};
     int   requestedIndex_ = -1;
