@@ -62,9 +62,29 @@ inline bool& UiTipsEnabled() { static bool on = true; return on; }
 // it. Falls back to the mouse position when there is no room on that side.
 inline float& UiTipDockX() { static float x = -1.0f; return x; }
 
+// A tooltip would cover what its control changes, so pressing a mouse button
+// puts every tooltip away, and the control that was pressed keeps its own away
+// until the pointer has left it: the rectangle that pointer has to leave.
+struct UiTipQuiet { ImVec2 min{}, max{}; bool set = false; };
+inline UiTipQuiet& UiTipQuietZone() { static UiTipQuiet q; return q; }
+
 // Call right after a widget (and its UiReset) to attach its explanation.
-inline void UiTip(const char* text) {
+// zoneMin/zoneMax: the control the widget is part of, when that is more than
+// the widget itself (one segment of a segmented control).
+inline void UiTip(const char* text, ImVec2 zoneMin, ImVec2 zoneMax) {
     if (!UiTipsEnabled()) return;
+    UiTipQuiet& quiet = UiTipQuietZone();
+    const bool over = ImGui::IsMouseHoveringRect(zoneMin, zoneMax);
+    const bool anyDown = ImGui::IsAnyMouseDown();
+    auto mine = [&] {
+        return quiet.set && quiet.min.x == zoneMin.x && quiet.min.y == zoneMin.y &&
+               quiet.max.x == zoneMax.x && quiet.max.y == zoneMax.y;
+    };
+    if (over && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2)))
+        quiet = { zoneMin, zoneMax, true };
+    else if (mine() && !over && !anyDown)
+        quiet.set = false;  // (a drag that wanders off the control and back does not count as leaving)
+    if (anyDown || mine()) return;
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
     const float u = UiScale();
     const float wrapW = ImGui::GetFontSize() * 19.0f;
@@ -100,3 +120,4 @@ inline void UiTip(const char* text) {
     }
     ImGui::PopStyleVar(2);
 }
+inline void UiTip(const char* text) { UiTip(text, ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); }

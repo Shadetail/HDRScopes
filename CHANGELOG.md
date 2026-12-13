@@ -11,6 +11,10 @@ so every release ships with a readable summary.
   chip for picking its scope and opening that scope's settings, and the
   floating controls fade while the mouse is elsewhere. Right-click any
   setting to reset it — a dot marks the ones you changed.
+- Tooltips get out of the way: pressing a mouse button hides them, and once
+  you have clicked or dragged a control its tooltip stays away until the
+  pointer has left that control and come back, so it no longer covers what
+  the change does.
 - SDR monitors measure correctly now. Their 8-bit signal was read as if it
   were linear light: mid-grey showed 40 nits instead of 17, and the 8-bit
   readout showed 188 for code 128.

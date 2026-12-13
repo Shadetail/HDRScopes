@@ -352,7 +352,7 @@ bool Segmented(const char* id, int* v, const char* const* items, int n, const ch
         ImGui::PushID(i);
         if (HitButton("##seg", ImVec2(b.x - a.x, h)) && *v != i) { *v = i; changed = true; }
         const bool hov = ImGui::IsItemHovered();
-        if (tips && tips[i]) UiTip(tips[i]);
+        if (tips && tips[i]) UiTip(tips[i], p, ImVec2(p.x + w, p.y + h));  // quiet as one control
         ImGui::PopID();
         if (b.x - a.x <= 2.0f * inset) continue;
         const bool on = *v == i;
