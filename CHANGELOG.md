@@ -18,7 +18,23 @@ so every release ships with a readable summary.
   probe and the region picker all follow the desktop's orientation.
 - Thin traces no longer drop out in small panels (quad layout, small
   windows, AA off or 4×): a flat patch could vanish from the waveform or
-  histogram entirely.
+  histogram entirely. That includes the side-by-side and quad layouts, where
+  a plot could land between screen pixels and lose one-pixel traces even at
+  the default 2× AA, and wide panels at 4×.
+- "Zoom to SDR white" always shows the trace of plain white. At about four
+  in ten Windows SDR-brightness settings (200 nits among them) content at
+  exactly SDR white was missing from the waveform and histogram.
+- Graticule lines, reference lines, vectorscope targets and the histogram's
+  probe markers sit exactly on their values (they were drawn half a pixel
+  low and to the right of the trace).
+- Average luminance keeps its precision near black: it could read up to
+  0.00002 nits low, several percent on a near-black frame.
+- If the captured display is unplugged, or can no longer be captured, the
+  scopes go blank instead of freezing on its last image; the peak / average
+  readout can no longer get stuck on an old value while a game saturates
+  the GPU.
+- "Per pixel" quality really reads every pixel of regions taller than 4320
+  px (a 5K monitor in portrait) in the histogram, vectorscope and CIE scope.
 - Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets
   (they fell about 4% short), and 100% blue and cyan are no longer dropped
   at the plot edge.
