@@ -4,6 +4,7 @@
 #pragma once
 
 #include "util/Common.h"
+#include "util/Primaries.h"
 #include "util/Settings.h"
 #include "imgui.h"
 #include <d3d11.h>
@@ -14,6 +15,9 @@ struct ScopeInput {
     UINT srcW = 0, srcH = 0;
     int  cropX = 0, cropY = 0, cropW = 0, cropH = 0;
     float sdrWhiteNits = 200.0f; // captured monitor's SDR white (for vectorscope normalize)
+    // Primaries the RGB channels are measured in (Settings::rgbPrimaries, with
+    // auto resolved for this source).
+    primaries::Space rgbPrimaries = primaries::Rec709;
 };
 
 // Per-frame geometry + environment handed to render/overlay.
@@ -24,6 +28,8 @@ struct ScopeFrame {
     float  sdrWhiteNits = 200.0f;
     bool   probeValid = false;      // a source pixel is under the cursor
     float  probeRGB[3] = { 0, 0, 0 }; // its sanitized scRGB value
+    float  probeChannels[3] = { 0, 0, 0 }; // its R, G, B in ScopeInput::rgbPrimaries, as the
+                                    // waveform, histogram and readout show them
     float  probeU = 0, probeV = 0;  // its 0..1 position within the crop region
     float  probeRadius = 24.0f;     // marker radius (px), already fitted to the panel
     float  controlsAlpha = 1.0f;    // floating controls' fade (View > Opacity when idle), for

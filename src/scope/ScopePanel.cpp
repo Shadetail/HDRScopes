@@ -65,6 +65,7 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
     f.sdrWhiteNits = sdrWhiteNits;
     f.probeValid = probe.probeValid;
     f.probeRGB[0] = probe.probeRGB[0]; f.probeRGB[1] = probe.probeRGB[1]; f.probeRGB[2] = probe.probeRGB[2];
+    f.probeChannels[0] = probe.probeChannels[0]; f.probeChannels[1] = probe.probeChannels[1]; f.probeChannels[2] = probe.probeChannels[2];
     f.probeU = probe.probeU; f.probeV = probe.probeV;
     // The marker size setting is the size in a roomy panel; small panels
     // (quad layout, small windows) shrink it so it doesn't swamp the plot.

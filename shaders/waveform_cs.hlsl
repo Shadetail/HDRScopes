@@ -8,7 +8,10 @@
 // trace gets cleaner without the rendered scope being smeared.
 //
 // Vertical axis: scRGB -> 0..1 via LinearToPQ(value, 125); 125 scRGB = 10,000 nits.
+// RGB mode plots the channels in the primaries of gPrimaries; luminance, and
+// the colours the luminance trace is tinted with, stay scRGB.
 #include "colorspaces.hlsli"
+#include "rgb_primaries.hlsli"
 
 #define MAX_PQ_SCRGB 125.0
 
@@ -18,7 +21,7 @@ cbuffer WaveformCB : register(b0)
     uint gExtentCols, gSampleW, gSampleH, gUseBilinear;
     int  gCropX, gCropY, gCropW, gCropH;
     uint gSrcW, gSrcH, gLowPassRadius, gBlurExtents;   // lowpass radius (samples); blur->extents flag
-    uint gExtentRows, gSeparateExtents, _wp1, _wp2;
+    uint gExtentRows, gSeparateExtents, gPrimaries, _wp2;  // primaries: PRIMARIES_* (RGB mode)
 };
 
 Texture2D<float4> gSource    : register(t0); // possibly source-blurred (counts)
@@ -76,6 +79,19 @@ void AddExtent(uint extCol, uint ch, int bin)
     InterlockedMin(gExtentsRW[uint2(extCol, 2 * ch + 0)], (uint)bin);
     InterlockedMax(gExtentsRW[uint2(extCol, 2 * ch + 1)], (uint)bin);
 }
+// A (sanitized) pixel's extents: its luminance, or its three channels in the
+// chosen primaries.
+void AddExtents(uint extCol, float3 c)
+{
+    if (gMode == 0) {
+        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(c)));
+    } else {
+        float3 p = Rec709ToPrimaries(c, gPrimaries);
+        AddExtent(extCol, 0, ValueToBin(p.r));
+        AddExtent(extCol, 1, ValueToBin(p.g));
+        AddExtent(extCol, 2, ValueToBin(p.b));
+    }
+}
 
 // Supersampled extents run one thread per source pixel. Several source
 // columns can contribute to one extents column on outputs wider than 3840.
@@ -106,13 +122,7 @@ void CSExtents(uint3 id : SV_DispatchThreadID)
         cExt = Clamp_scRGB(c);
     }
 
-    if (gMode == 0) {
-        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(cExt)));
-    } else {
-        AddExtent(extCol, 0, ValueToBin(cExt.r));
-        AddExtent(extCol, 1, ValueToBin(cExt.g));
-        AddExtent(extCol, 2, ValueToBin(cExt.b));
-    }
+    AddExtents(extCol, cExt);
 }
 
 [numthreads(8, 8, 1)]
@@ -151,9 +161,10 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
         InterlockedAdd(gColorRW[uint2(col, 1u * gBins + (uint)bin)], q.g);
         InterlockedAdd(gColorRW[uint2(col, 2u * gBins + (uint)bin)], q.b);
     } else {
-        AddCount(col, 0, ValueToBin(c.r));
-        AddCount(col, 1, ValueToBin(c.g));
-        AddCount(col, 2, ValueToBin(c.b));
+        float3 p = Rec709ToPrimaries(c, gPrimaries);
+        AddCount(col, 0, ValueToBin(p.r));
+        AddCount(col, 1, ValueToBin(p.g));
+        AddCount(col, 2, ValueToBin(p.b));
     }
 
     // A coarse, interpolated sample can belong to a different source
@@ -161,11 +172,5 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
     if (gSeparateExtents) return;
     uint extCol = min((uint)(u * gExtentCols), gExtentCols - 1);
     float3 cExt = (gBlurExtents == 0u) ? Clamp_scRGB(SampleAt(gSourceRaw, u, v)) : c;
-    if (gMode == 0) {
-        AddExtent(extCol, 0, ValueToBin(ScrgbLuminance(cExt)));
-    } else {
-        AddExtent(extCol, 0, ValueToBin(cExt.r));
-        AddExtent(extCol, 1, ValueToBin(cExt.g));
-        AddExtent(extCol, 2, ValueToBin(cExt.b));
-    }
+    AddExtents(extCol, cExt);
 }

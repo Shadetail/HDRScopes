@@ -1,13 +1,15 @@
 // Histogram compute: 1D pixel count per PQ-nit bin, for L, R, G, B (4 rows).
 // X axis = nits (PQ-spaced), Y = count. Sampled on a grid with optional bilinear.
+// R, G and B are counted in the primaries of gPrimaries, L is the same in all.
 #include "colorspaces.hlsli"
+#include "rgb_primaries.hlsli"
 #define MAX_PQ_SCRGB 125.0
 
 cbuffer HCB : register(b0)
 {
     uint gBins, gSampleW, gSampleH, gUseBilinear;
     int  gCropX, gCropY, gCropW, gCropH;
-    uint gSrcW, gSrcH, _p0, _p1;
+    uint gSrcW, gSrcH, gPrimaries, _p1;  // primaries: PRIMARIES_*
 };
 
 Texture2D<float4> gSource : register(t0);
@@ -37,7 +39,8 @@ void CSHistogram(uint3 id : SV_DispatchThreadID)
     }
     c = Clamp_scRGB(c);
     InterlockedAdd(gHist[uint2(ToBin(ScrgbLum(c)), 0)], 1u);
-    InterlockedAdd(gHist[uint2(ToBin(c.r), 1)], 1u);
-    InterlockedAdd(gHist[uint2(ToBin(c.g), 2)], 1u);
-    InterlockedAdd(gHist[uint2(ToBin(c.b), 3)], 1u);
+    float3 p = Rec709ToPrimaries(c, gPrimaries);
+    InterlockedAdd(gHist[uint2(ToBin(p.r), 1)], 1u);
+    InterlockedAdd(gHist[uint2(ToBin(p.g), 2)], 1u);
+    InterlockedAdd(gHist[uint2(ToBin(p.b), 3)], 1u);
 }

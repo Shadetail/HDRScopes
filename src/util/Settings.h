@@ -60,6 +60,10 @@ struct Settings {
     bool   showSdr8bit = true;        // also show 8-bit SDR values
     bool   showAvgLuminance = false;  // also show the region's mean luminance (nits)
     bool   showCursorNits = true;     // nit value attached to the cursor (waveform/histogram)
+    // Primaries the waveform, histogram and readout measure R, G and B in
+    // (util/Primaries.h): 0 = auto (Rec.2020 on an HDR display, Rec.709 on an
+    // SDR one), 1 = Rec.709, 2 = P3, 3 = Rec.2020.
+    int    rgbPrimaries = 0;
 
     bool perPixelQuality() const { return qualityDownsample <= 1.0001f; }
 

@@ -11,6 +11,19 @@ so every release ships with a readable summary.
   chip for picking its scope and opening that scope's settings, and the
   floating controls fade while the mouse is elsewhere. Right-click any
   setting to reset it — a dot marks the ones you changed.
+- RGB primaries: R, G and B on the RGB waveform, the histogram and the
+  readout can be measured in Rec.709, P3-D65 or Rec.2020 (Settings >
+  Source > "RGB primaries"). The default, Auto, uses Rec.2020 when the
+  captured display is HDR (the signal an HDR10 display is sent, and what
+  DaVinci Resolve's scopes show on a Rec.2020 timeline) and Rec.709 when it
+  is SDR. Until now they were always Rec.709, where a color outside Rec.709
+  has a channel below zero that reads as 0: saturated colors read
+  differently than on such a timeline in Resolve (a green leaf: R 26, G 68,
+  B 0 nits instead of R 38, G 64, B 0.5), and those zeros collected along
+  the bottom of the waveform. So on an HDR display the R, G and B readings
+  of colored pixels change with this version; choose Rec.709 to get the old
+  ones. Luminance, the CIE diagram and the vectorscope are the same as
+  before, and the readout's 8-bit SDR row stays sRGB.
 - Tooltips get out of the way: pressing a mouse button hides them, and once
   you have clicked or dragged a control its tooltip stays away until the
   pointer has left that control and come back, so it no longer covers what
@@ -29,8 +42,8 @@ so every release ships with a readable summary.
   against the window edge, were never drawn, so pixels at exactly 0 nits
   had no trace in the single and side-by-side layouts.
   That zero row is drawn dimmed: it also collects the negative values of
-  colours outside Rec.709, and under wide-gamut content it would otherwise
-  be a solid line along the bottom of the plot.
+  colors outside the RGB primaries in use, and under content that leaves
+  them it would otherwise be a solid line along the bottom of the plot.
 - "Zoom to SDR white" always shows the trace of plain white. At about four
   in ten Windows SDR-brightness settings (200 nits among them) content at
   exactly SDR white was missing from the waveform and histogram.

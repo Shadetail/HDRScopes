@@ -7,7 +7,7 @@
 #include <cmath>
 
 namespace {
-struct HCB { UINT bins, sampleW, sampleH, useBilinear; INT cropX, cropY, cropW, cropH; UINT srcW, srcH, p0, p1; };
+struct HCB { UINT bins, sampleW, sampleH, useBilinear; INT cropX, cropY, cropW, cropH; UINT srcW, srcH, primaries, p1; };
 struct GCB { UINT bins, mode, chanMask, colorize; float gain, uvScaleX, uvOffX, xAxisTop01;
              float footX, rtW, p1, p2; };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
@@ -53,7 +53,7 @@ void HistogramScope::Compute(const ScopeInput& in, const Settings& s) {
         HCB* cb = (HCB*)ms.pData;
         cb->bins = bins_; cb->sampleW = sw; cb->sampleH = sh; cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
-        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->p0 = cb->p1 = 0;
+        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->primaries = (UINT)in.rgbPrimaries; cb->p1 = 0;
         context_->Unmap(computeCB_.Get(), 0);
     }
     const UINT zero[4] = { 0, 0, 0, 0 };
@@ -206,8 +206,8 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         dl->PushClipRect(f.graphP0, f.graphP1, true);
         const double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
         const ImU32 cc[4] = { IM_COL32(255, 255, 255, 220), IM_COL32(255, 80, 80, 230), IM_COL32(80, 255, 80, 230), IM_COL32(110, 150, 255, 230) };
-        const double nits[4] = { std::max(0.0, lum) * 80.0, std::max(0.0f, f.probeRGB[0]) * 80.0,
-                                 std::max(0.0f, f.probeRGB[1]) * 80.0, std::max(0.0f, f.probeRGB[2]) * 80.0 };
+        const double nits[4] = { std::max(0.0, lum) * 80.0, std::max(0.0f, f.probeChannels[0]) * 80.0,
+                                 std::max(0.0f, f.probeChannels[1]) * 80.0, std::max(0.0f, f.probeChannels[2]) * 80.0 };
         auto mark = [&](int k, float y0, float y1) {
             float x = NitsToScreenX(std::min(nits[k], 10000.0), f, s);
             if (inX(x)) DrawPlotLine(dl, ImVec2(x, y0), ImVec2(x, y1), cc[k], 1.4f);
@@ -230,7 +230,8 @@ void HistogramScope::DrawControls(Settings& s) {
     ui::SegmentedRow("Mode", &s.histoMode, kModes, 3);
     UiResetRow(s.histoMode, UiDefaults().histoMode);
     UiTip("LRGB rows: four stacked bands (luma, R, G, B). Overlay: the RGB channels "
-          "drawn over each other in one band. Luma: a single luminance band.");
+          "drawn over each other in one band. Luma: a single luminance band. Which "
+          "primaries R, G and B are measured in is set under Source > RGB primaries.");
     // Channels and Colorize only affect the overlay renderer; hide them in
     // the other modes.
     if (s.histoMode == 1) {

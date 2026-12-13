@@ -1,4 +1,5 @@
 #include "util/Settings.h"
+#include "util/Primaries.h"
 #include <shlobj.h>
 #include <algorithm>
 #include <cmath>
@@ -116,6 +117,7 @@ void Settings::Save() const {
     W(o, "showSdr8bit", showSdr8bit);
     W(o, "showAvgLuminance", showAvgLuminance);
     W(o, "showCursorNits", showCursorNits);
+    W(o, "rgbPrimaries", rgbPrimaries);
     W(o, "waveMode", waveMode);
     for (int i = 0; i < 3; ++i) { char k[32]; snprintf(k, 32, "chan%d", i); W(o, k, channelEnabled[i]); }
     W(o, "waveColorize", waveColorize);
@@ -237,6 +239,9 @@ void Settings::Load() {
     showSdr8bit = kv.getb("showSdr8bit", showSdr8bit);
     showAvgLuminance = kv.getb("showAvgLuminance", showAvgLuminance);
     showCursorNits = kv.getb("showCursorNits", showCursorNits);
+    // (a value from outside the list is not a choice: keep the default)
+    const int prim = kv.geti("rgbPrimaries", rgbPrimaries);
+    if (prim >= 0 && prim < primaries::kChoices) rgbPrimaries = prim;
     // (the shader treats every nonzero mode as RGB and writes three channels)
     waveMode = kv.geti("waveMode", waveMode) == 0 ? 0 : 1;
     for (int i = 0; i < 3; ++i) { char k[32]; snprintf(k, 32, "chan%d", i); channelEnabled[i] = kv.getb(k, channelEnabled[i]); }

@@ -102,6 +102,15 @@ int           g_settingsPanel = 0;        // Scopes tab: which panel is being se
 float         g_ctrlAlpha = 1.0f;         // floating-controls fade (1 = fully visible)
 }
 
+// The primaries a choice of Settings::rgbPrimaries stands for on the current
+// source. "Auto" follows what is scoped: an HDR display's signal is Rec.2020,
+// an SDR display's Rec.709, and the test pattern's colour bars are Rec.709
+// primaries.
+static primaries::Space RgbPrimaries(int choice) {
+    const bool usingTest = g_set.debugShowTestPattern && g_set.useTestPattern;
+    return primaries::Resolve(choice, !usingTest && g_capture.IsHDR());
+}
+
 // A stored HWND is not a permanent identity: after the target closes, Windows
 // can hand the same handle to an unrelated window, and IsWindow would pass.
 // Requiring the owning process to still match catches that recycling.
@@ -486,6 +495,23 @@ static void SettingsSourceTab() {
         }
     }
 
+    ui::Section("Color");
+    {
+        // "Auto" names what it stands for on this source.
+        char autoItem[32];
+        snprintf(autoItem, sizeof(autoItem), "Auto (%s)", primaries::Name(RgbPrimaries(primaries::kAuto)));
+        const char* items[primaries::kChoices] = { autoItem, primaries::Name(primaries::Rec709),
+                                                   primaries::Name(primaries::P3), primaries::Name(primaries::Rec2020) };
+        ui::ComboRow("RGB primaries", &g_set.rgbPrimaries, items, primaries::kChoices);
+        UiResetRow(g_set.rgbPrimaries, UiDefaults().rgbPrimaries);
+        UiTip("The primaries R, G and B are measured in, on the RGB waveform, the "
+              "histogram and the readout. Auto follows the captured display: Rec.2020 "
+              "for an HDR one (what an HDR10 display is sent, and what DaVinci Resolve's "
+              "scopes show on a Rec.2020 timeline), Rec.709 for an SDR one. A color outside "
+              "the chosen gamut has a channel below zero, which reads as 0. Luminance, "
+              "the CIE diagram and the vectorscope don't depend on this.");
+    }
+
     ui::Section("Sampling");
     // Continuous quality: 1 = per pixel (default), higher = downsample the
     // source sampling by that factor (for weaker GPUs).
@@ -599,13 +625,15 @@ static void SettingsViewTab() {
     ui::ToggleRow("Pixel / peak readout", &g_set.showHoverReadout);
     UiResetRow(g_set.showHoverReadout, UiDefaults().showHoverReadout);
     UiTip("The numbers top-center: the hovered pixel's luminance and R/G/B in "
-          "nits, or the frame's peak values when nothing is hovered.");
+          "nits, or the frame's peak values when nothing is hovered. R, G and B "
+          "are in the primaries set under Source > RGB primaries.");
     if (g_set.showHoverReadout) {
         ui::BeginSub();
         ui::ToggleRow("8-bit SDR values", &g_set.showSdr8bit);
         UiResetRow(g_set.showSdr8bit, UiDefaults().showSdr8bit);
         UiTip("Also show the readout values as 8-bit SDR code levels (0-255) relative "
-              "to the current SDR white; anything brighter reads 255+.");
+              "to the current SDR white; anything brighter reads 255+. These are sRGB "
+              "values (Rec.709 primaries), whatever the RGB primaries setting.");
         ui::ToggleRow("Average luminance", &g_set.showAvgLuminance);
         UiResetRow(g_set.showAvgLuminance, UiDefaults().showAvgLuminance);
         UiTip("Also show the average luminance of the scoped region: the mean "
@@ -907,6 +935,8 @@ static Face FaceOf(UiFont role, UiFont base, float ratio) {
 // brightest pixel in luminance is not necessarily the brightest in any one
 // channel). A badge says which of the two it is. The optional average
 // luminance is a region statistic, so it trails the channels in both modes.
+// The nit figures of R, G and B are in the chosen RGB primaries; the 8-bit
+// SDR row is sRGB code values, so it always comes from the Rec.709 channels.
 // Values sit in fixed-width cells, so the block neither shifts nor resizes as
 // they change.
 //
@@ -918,7 +948,7 @@ static Face FaceOf(UiFont role, UiFont base, float ratio) {
 // the ladder below), so a narrow panel gets a smaller readout, not one that
 // covers the labels or spills into the neighbouring panel.
 static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float sdrNits,
-                             const float peakLRGB[4], float avgLum, bool peaksValid,
+                             const PeakMeter::Result& peak, bool peaksValid,
                              ImVec2 a0, ImVec2 a1, float keepL, float keepR,
                              const ControlRect& toolbar, const ControlRect chips[], int count,
                              const std::vector<ControlRect>* handles) {
@@ -926,14 +956,11 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     const bool peaks = !probe.probeValid;
     if (peaks && !peaksValid) return;
 
-    float rgb[3]; double lum;
-    if (peaks) {
-        lum = peakLRGB[0];
-        rgb[0] = peakLRGB[1]; rgb[1] = peakLRGB[2]; rgb[2] = peakLRGB[3];
-    } else {
-        lum = 0.2126390 * probe.probeRGB[0] + 0.7151686 * probe.probeRGB[1] + 0.0721923 * probe.probeRGB[2];
-        rgb[0] = probe.probeRGB[0]; rgb[1] = probe.probeRGB[1]; rgb[2] = probe.probeRGB[2];
-    }
+    const float* rgb = peaks ? peak.rgb : probe.probeChannels;   // in the chosen primaries
+    const float* rgb709 = peaks ? peak.rgb709 : probe.probeRGB;  // as captured
+    const double lum = peaks ? peak.lum
+        : 0.2126390 * probe.probeRGB[0] + 0.7151686 * probe.probeRGB[1] + 0.0721923 * probe.probeRGB[2];
+    const float avgLum = peak.avgLum;
 
     // Cells: L, R, G, B and optionally the region average.
     struct Cell { const char* cap; ImU32 capCol; char val[32]; char sub[8]; };
@@ -967,7 +994,7 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     }
     if (s.showSdr8bit) {
         const float sn = sdrNits / 80.0f;
-        for (int c = 0; c < 3; ++c) Sdr8(rgb[c], sn, cells[c + 1].sub, sizeof(cells[c + 1].sub));
+        for (int c = 0; c < 3; ++c) Sdr8(rgb709[c], sn, cells[c + 1].sub, sizeof(cells[c + 1].sub));
     }
     // A value that needs the long slot keeps it for a while after, so a
     // readout hovering around 0.1 nits does not change size with every frame.
@@ -1560,16 +1587,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         ScopeInput input; input.srcSRV = scopeSRV; input.rawSRV = srcSRV; input.srcW = srcW; input.srcH = srcH;
         input.cropX = cx; input.cropY = cy; input.cropW = cw; input.cropH = ch;
         input.sdrWhiteNits = g_sdrWhiteNits;
+        input.rgbPrimaries = RgbPrimaries(g_set.rgbPrimaries);
 
         // ---- Region peaks + average (for the readout) ----
         // Peaks show when the cursor is off-region; the average is optional.
         // Reads the unblurred source, like the probe, so they reflect the true
         // signal.
-        float peakLRGB[4] = { 0, 0, 0, 0 };
-        float avgLum = 0.0f;
+        PeakMeter::Result peak;
         bool peaksValid = false;
         if (g_set.showHoverReadout && srcSRV)
-            peaksValid = g_peaks.Measure(srcSRV, srcW, srcH, cx, cy, cw, ch, peakLRGB, avgLum);
+            peaksValid = g_peaks.Measure(srcSRV, srcW, srcH, cx, cy, cw, ch, input.rgbPrimaries, peak);
 
         // ---- Hover probe (source pixel under cursor) ----
         ScopeFrame probe;
@@ -1588,6 +1615,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 }
             }
         }
+
+        // (its R, G and B as the waveform, the histogram and the readout show them)
+        if (probe.probeValid) primaries::FromRec709(input.rgbPrimaries, probe.probeRGB, probe.probeChannels);
 
         // Fade the floating controls (scope pickers + top-right strip) when the
         // cursor is outside the app window, so they stop covering the scopes
@@ -1802,7 +1832,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // The readout, over the panel chosen above (after the panels: it keeps
         // clear of the handles they just drew).
         const Margins rm = g_panels[rp].Scope() ? g_panels[rp].Scope()->GetMargins(g_set) : Margins{};
-        DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid,
+        DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peak, peaksValid,
                          r0[rp], ImVec2(visibleRight(rp), r1[rp].y - rm.b * u),
                          panelChipX(rp), (std::max(rm.r, 2.0f) + 6.0f) * u, toolbar, chips, count,
                          g_panels[rp].Scope() ? g_panels[rp].Scope()->PlotHandles() : nullptr);

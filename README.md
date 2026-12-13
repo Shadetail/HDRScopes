@@ -105,6 +105,13 @@ need that.
   toolbar's zoom button resets every panel.
 - **Reference lines** — add draggable horizontal nit markers on the waveform
   (log-scaled drag, `Shift` = finer).
+- **RGB primaries** — R, G and B (RGB waveform, histogram, readout) are
+  measured in Rec.709, P3-D65 or Rec.2020 primaries: Settings > Source >
+  "RGB primaries". Auto, the default, follows the captured display: Rec.2020
+  for an HDR display — the signal an HDR10 display receives, and what DaVinci
+  Resolve's scopes show on a Rec.2020 timeline — and Rec.709 for an SDR one.
+  Luminance, the CIE diagram and the vectorscope don't depend on it, and
+  the readout's 8-bit SDR values are always sRGB.
 - **Quality** — presets from Low to Per-pixel trade bin-grid and sample
   density for speed; optional bilinear source downsample suppresses
   nearest-sampling noise; optional FPS limiter.
@@ -119,8 +126,9 @@ need that.
   which no exact standard exists — tools disagree slightly on its angle, so
   ours is configurable (skin tones of all complexions naturally cluster along
   this line, varying in saturation far more than in hue).
-- RGB undershoots below 0 nits clamp to the bottom of the waveform rather
-  than rendering below the 0-line.
+- A color outside the chosen RGB primaries has a channel below 0 nits, which
+  clamps to the bottom of the waveform rather than rendering below the
+  0-line.
 - DRM-protected content (Netflix and friends) captures as black — that's
   Windows working as intended, not a bug.
 

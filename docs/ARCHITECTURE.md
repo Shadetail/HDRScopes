@@ -21,6 +21,17 @@ texture) → `IScope::Render` (render-side resolve into an offscreen RT) →
 `ScopePanel` (HDR-preserving image draw + `DrawOverlay` graticule/labels/
 probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
 
+- R, G and B are measured in the primaries of `Settings::rgbPrimaries`
+  (`util/Primaries.h`, mirrored by `shaders/rgb_primaries.hlsli`): Rec.709
+  (the capture's own), P3-D65 or Rec.2020. Auto is resolved every frame in
+  `main.cpp` (`RgbPrimaries`): Rec.2020 for an HDR output, Rec.709 for an SDR
+  one and for the test pattern. The waveform's RGB mode, the histogram's
+  channel rows and the peak meter convert in their compute shaders, before
+  binning or taking a maximum (per-channel peaks come from different pixels,
+  so they cannot be converted afterwards); the hovered pixel is converted on
+  the CPU (`ScopeFrame::probeChannels`). Luminance, the luminance trace's
+  tint, the CIE scope, the vectorscope and the readout's 8-bit SDR row (sRGB
+  code values) read the capture's scRGB as it is.
 - A region or display that isn't available is never replaced by something
   else to scope. When the chosen region has no pixels on the captured output
   (window closed, hidden or minimized, rectangle on another monitor), or the
@@ -127,8 +138,8 @@ startup).
   plots the code values the application output, whatever display gamma they
   were graded for. (Content that the application or Windows color-manages
   before composition is plotted as composited, not as authored.)
-- Sub-0 (undershoot) RGB excursions clamp to the bottom bin rather than
-  rendering below the 0-line.
+- Sub-0 RGB excursions (a colour outside the chosen RGB primaries) clamp to
+  the bottom bin rather than rendering below the 0-line.
 - An output on a different adapter than the app's D3D device cannot be
   duplicated (hybrid-GPU laptops); the Source tab says so, but there is no
   per-adapter device.

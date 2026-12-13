@@ -12,7 +12,7 @@ struct WaveCB {
     UINT extentCols, sampleW, sampleH, useBilinear;
     INT  cropX, cropY, cropW, cropH;
     UINT srcW, srcH, lowPassRadius, blurExtents;
-    UINT extentRows, separateExtents, p1, p2;
+    UINT extentRows, separateExtents, primaries, p2;
 };
 struct GraphCB {
     UINT  graphCols, bins, channels, mode;
@@ -130,7 +130,8 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
         cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
         cb->srcW = in.srcW; cb->srcH = in.srcH; cb->lowPassRadius = lowPassRadius; cb->blurExtents = blurExtents;
-        cb->extentRows = extRows; cb->separateExtents = separateExtents; cb->p1 = cb->p2 = 0;
+        cb->extentRows = extRows; cb->separateExtents = separateExtents;
+        cb->primaries = (UINT)in.rgbPrimaries; cb->p2 = 0;
         context_->Unmap(computeCB_.Get(), 0);
     }
 
@@ -458,7 +459,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
                 const ImU32 cc[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(80, 255, 80, 255), IM_COL32(110, 150, 255, 255) };
                 for (int ch = 0; ch < 3; ++ch) {
                     if (!s.channelEnabled[ch]) continue;
-                    float y = NitsToScreenY(std::min(std::max(0.0f, f.probeRGB[ch]) * 80.0, 10000.0), f, s);
+                    float y = NitsToScreenY(std::min(std::max(0.0f, f.probeChannels[ch]) * 80.0, 10000.0), f, s);
                     DrawProbeRing(dl, ImVec2(px, y), cr, cc[ch]);
                 }
             }
@@ -473,7 +474,8 @@ void WaveformScope::DrawControls(Settings& s) {
     static const char* kModeTips[] = {
         "One trace of overall brightness (luminance) per column.",
         "Separate red, green and blue traces, overlaid; toggle channels with the "
-        "chips below." };
+        "chips below. Which primaries they are measured in is set under Source > "
+        "RGB primaries." };
     ui::SegmentedRow("Mode", &s.waveMode, kModes, 2, kModeTips);
     UiResetRow(s.waveMode, UiDefaults().waveMode);
 

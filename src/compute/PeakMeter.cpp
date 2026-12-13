@@ -3,9 +3,9 @@
 #include <cstring>
 
 namespace {
-struct PCB { INT cropX, cropY, cropW, cropH; UINT srcW, srcH, p0, p1; };
+struct PCB { INT cropX, cropY, cropW, cropH; UINT srcW, srcH, primaries, p1; };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
-constexpr UINT kBufBytes = 32;  // { L, R, G, B, fraction, wholeLo, wholeHi, pad }
+constexpr UINT kBufBytes = 40;  // { L, R, G, B, fraction, wholeLo, wholeHi, R709, G709, B709 }
 }
 
 bool PeakMeter::Init(ID3D11Device* device) {
@@ -42,17 +42,17 @@ bool PeakMeter::Init(ID3D11Device* device) {
 
 bool PeakMeter::Measure(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
                         int cropX, int cropY, int cropW, int cropH,
-                        float outLRGB[4], float& outAvgLum) {
+                        primaries::Space rgbPrimaries, Result& out) {
     if (!srv || !cs_ || cropW <= 0 || cropH <= 0) {
-        if (haveLast_) { memcpy(outLRGB, last_, sizeof(last_)); outAvgLum = lastAvg_; return true; }
-        return false;
+        if (haveLast_) out = last_;
+        return haveLast_;
     }
 
     D3D11_MAPPED_SUBRESOURCE ms;
     if (SUCCEEDED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
         PCB* cb = (PCB*)ms.pData;
         cb->cropX = cropX; cb->cropY = cropY; cb->cropW = cropW; cb->cropH = cropH;
-        cb->srcW = srcW; cb->srcH = srcH; cb->p0 = cb->p1 = 0;
+        cb->srcW = srcW; cb->srcH = srcH; cb->primaries = (UINT)rgbPrimaries; cb->p1 = 0;
         context_->Unmap(cb_.Get(), 0);
     }
 
@@ -91,18 +91,20 @@ bool PeakMeter::Measure(ID3D11ShaderResourceView* srv, UINT srcW, UINT srcH,
     } else if (SUCCEEDED(context_->Map(staging_[readIdx].Get(), 0, D3D11_MAP_READ,
                                        D3D11_MAP_FLAG_DO_NOT_WAIT, &ms))) {
         const uint32_t* bits = (const uint32_t*)ms.pData;
-        for (int i = 0; i < 4; ++i) memcpy(&last_[i], &bits[i], sizeof(float));
+        memcpy(&last_.lum, &bits[0], sizeof(float));
+        memcpy(last_.rgb, &bits[1], sizeof(last_.rgb));
+        memcpy(last_.rgb709, &bits[7], sizeof(last_.rgb709));
         // Luminance sum: fixed point, 32 fractional bits below a 64-bit whole
         // part (see the shader).
         const double sum = (double)(((uint64_t)bits[6] << 32) | bits[5]) + bits[4] / 4294967296.0;
-        lastAvg_ = (float)(sum / (double)pendingPx_[readIdx]);
+        last_.avgLum = (float)(sum / (double)pendingPx_[readIdx]);
         context_->Unmap(staging_[readIdx].Get(), 0);
         pending_[readIdx] = false;
         writeIdx_ = readIdx;
         haveLast_ = true;
     }
-    if (haveLast_) { memcpy(outLRGB, last_, sizeof(last_)); outAvgLum = lastAvg_; return true; }
-    return false;
+    if (haveLast_) out = last_;
+    return haveLast_;
 }
 
 void PeakMeter::Shutdown() {
