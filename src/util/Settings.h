@@ -30,7 +30,10 @@ struct Settings {
     std::string skipUpdateVersion;    // release tag the user chose not to be nagged about
 
     // ---- Capture / region ----
-    int    outputIndex = -1;          // -1 = auto (first HDR)
+    std::string outputName;           // captured display's Windows device name (\\.\DISPLAYn);
+                                      // empty = auto (first HDR)
+    int    legacyOutputIndex = -1;    // read from a settings file that predates outputName, for
+                                      // the start-up to turn into a name; never saved
     int    regionMode = 0;            // 0 full, 1 window, 2 rect
     int    dragRect[4] = { 0, 0, 1920, 1080 }; // L,T,W,H desktop coords
 

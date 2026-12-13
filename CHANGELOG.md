@@ -41,6 +41,12 @@ so every release ships with a readable summary.
   falls back to scoping the whole monitor, which looked like a measurement
   of the region. The scopes are blank and say why, as they do when the
   display can't be captured.
+- The display you picked is remembered by its Windows display number
+  instead of its position in the graphics driver's list, which could change
+  when a monitor was added, unplugged or moved to another port. If that
+  display isn't connected when HDRScopes starts, nothing is scoped and the
+  scopes say so; it used to quietly scope another display instead. Scoping
+  starts by itself when the display is back.
 - "Per pixel" quality really reads every pixel of regions taller than 4320
   px (a 5K monitor in portrait) in the histogram, vectorscope and CIE scope.
 - Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets

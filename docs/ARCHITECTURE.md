@@ -26,8 +26,16 @@ probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
   (window closed, hidden or minimized, rectangle on another monitor), or the
   output can't be captured, the main loop passes the scopes no source and
   draws the reason where they would be (`g_emptyTitle` / `DrawEmptyState` in
-  `main.cpp`). One exception remains: at start-up a saved display index that
-  no longer exists falls back to the first attached display (`SelectOutput`).
+  `main.cpp`).
+- The captured display is remembered by its Windows device name
+  (`\\.\DISPLAY2`; `outputName` in `settings.ini`, empty = automatic: the
+  first HDR display). `CaptureSource` holds that name as a request that
+  outlives the display: while it is not attached nothing is selected, and the
+  duplicator retry (every 500 ms) picks it up when it returns. `IsAttached()`
+  tells "not connected" from "attached but can't be duplicated" (`IsLive()`).
+  The name follows the port, not the monitor: swapping two cables swaps the
+  displays. A settings file from before (`outputIndex`, a position in DXGI's
+  output list) is converted once at start-up.
 - `util/Settings` persists everything (plus window placement) to a
   `settings.ini` next to the exe — local-first/portable — falling back to
   `%LOCALAPPDATA%\HDRScopes` when the exe's folder isn't writable; a pre-1.0.1

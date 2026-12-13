@@ -43,114 +43,80 @@ std::vector<CaptureSource::OutputInfo> CaptureSource::EnumerateOutputs() {
     return result;
 }
 
-bool CaptureSource::Init(ID3D11Device* device, POINT pickPoint) {
+void CaptureSource::Init(ID3D11Device* device) {
     device_ = device;
     device_->GetImmediateContext(&context_);
-    if (!SelectOutput(pickPoint, -1)) return false;
-    return CreateDuplicator();
 }
 
-// deviceName (when given) wins over explicitIndex, which wins over pt. A
-// search by name has no fallback: it re-finds the output already selected, and
-// failing leaves the selection as it was.
-bool CaptureSource::SelectOutput(POINT pt, int explicitIndex, const wchar_t* deviceName) {
-    if (!deviceName) {
-        requestedPoint_ = pt;
-        requestedIndex_ = explicitIndex;
-        outDesc_ = {};
-        desktopRect_ = {};
-        curOutputIndex_ = -1;
-        isHDR_ = false;
-        output_.Reset();
-        output5_.Reset();
-    }
+void CaptureSource::ClearOutput() {
+    outDesc_ = {};
+    desktopRect_ = {};
+    isHDR_ = false;
+    output_.Reset();
+    output5_.Reset();
+}
+
+// By deviceName when one is given, and then that display or none: a display
+// that is not attached is never replaced by another one. Without a name, the
+// display containing pt, or failing that the first one attached; its name
+// becomes the wanted one. Returns whether an output that can be duplicated is
+// selected. If the outputs can't be listed at all, the selection stays as it
+// was.
+bool CaptureSource::SelectOutput(const wchar_t* deviceName, POINT pt) {
     ComPtr<IDXGIFactory1> factory;
     HR_RET(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
 
-    ComPtr<IDXGIOutput> chosen;
-    DXGI_OUTPUT_DESC chosenDesc = {};
-    int chosenIndex = -1;
-    int globalIndex = 0;
+    ComPtr<IDXGIOutput> chosen, firstAttached;
+    DXGI_OUTPUT_DESC chosenDesc = {}, firstDesc = {};
 
     ComPtr<IDXGIAdapter1> adapter;
     HRESULT hr;
-    for (UINT a = 0; (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
+    for (UINT a = 0; !chosen && (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
         HR_RET(hr, "EnumAdapters1");
         ComPtr<IDXGIOutput> output;
-        for (UINT o = 0; (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
+        for (UINT o = 0; !chosen && (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
             HR_RET(hr, "EnumOutputs");
             DXGI_OUTPUT_DESC desc = {};
             output->GetDesc(&desc);
-            bool match = false;
-            if (deviceName) {
-                match = wcscmp(desc.DeviceName, deviceName) == 0;
-            } else if (explicitIndex >= 0) {
-                match = (globalIndex == explicitIndex);
-            } else {
-                match = desc.AttachedToDesktop && PtInRect(&desc.DesktopCoordinates, pt);
-            }
-            if (match && desc.AttachedToDesktop) {
-                chosen = output;
-                chosenDesc = desc;
-                chosenIndex = globalIndex;
-            }
-            ++globalIndex;
-            output.Reset();
-            if (chosen) break;
-        }
-        adapter.Reset();
-        if (chosen) break;
-    }
-
-    if (!chosen && deviceName) return false;
-
-    // Fallback: first attached output.
-    if (!chosen) {
-        HDRLog("[CaptureSource] no output matched; falling back to the first attached output.");
-        globalIndex = 0;
-        for (UINT a = 0; (hr = factory->EnumAdapters1(a, &adapter)) != DXGI_ERROR_NOT_FOUND; ++a) {
-            HR_RET(hr, "EnumAdapters1");
-            ComPtr<IDXGIOutput> output;
-            for (UINT o = 0; (hr = adapter->EnumOutputs(o, &output)) != DXGI_ERROR_NOT_FOUND; ++o) {
-                HR_RET(hr, "EnumOutputs");
-                DXGI_OUTPUT_DESC desc = {};
-                output->GetDesc(&desc);
-                if (desc.AttachedToDesktop) {
+            if (desc.AttachedToDesktop) {
+                if (deviceName ? wcscmp(desc.DeviceName, deviceName) == 0 : PtInRect(&desc.DesktopCoordinates, pt) != FALSE) {
                     chosen = output;
                     chosenDesc = desc;
-                    chosenIndex = globalIndex;
-                    break;
+                } else if (!deviceName && !firstAttached) {
+                    firstAttached = output;
+                    firstDesc = desc;
                 }
-                ++globalIndex;
-                output.Reset();
             }
-            if (chosen) break;
-            adapter.Reset();
+            output.Reset();
         }
+        adapter.Reset();
+    }
+
+    if (!chosen && firstAttached) {
+        HDRLog("[CaptureSource] no output at the requested point; taking the first attached output.");
+        chosen = firstAttached;
+        chosenDesc = firstDesc;
     }
     if (!chosen) {
-        HDRLog("[CaptureSource] no attached desktop output found.");
+        // (said once, not on every retry while it stays away)
+        if (output_) HDRLog("[CaptureSource] %ls is no longer attached.", outDesc_.DeviceName);
+        ClearOutput();
         return false;
     }
 
-    const bool hdr = OutputIsHDR(chosen.Get());
-    // A 180-degree change can preserve the desktop rectangle during recovery.
-    if (hdr != isHDR_ || chosenDesc.Rotation != outDesc_.Rotation ||
-        !EqualRect(&desktopRect_, &chosenDesc.DesktopCoordinates))
-        hasFrame_ = false;
     output_ = chosen;
     outDesc_ = chosenDesc;
     desktopRect_ = chosenDesc.DesktopCoordinates;
-    curOutputIndex_ = chosenIndex;
-    isHDR_ = hdr;
+    isHDR_ = OutputIsHDR(chosen.Get());
+    if (!deviceName) wantedName_ = chosenDesc.DeviceName;
 
     if (FAILED(chosen.As(&output5_))) {
         HDRLog("[CaptureSource] IDXGIOutput5 unavailable (need Windows 10 1803+).");
         output5_.Reset();
         return false;
     }
-    HDRLog("[CaptureSource] selected output %d  %dx%d  HDR=%d",
-           chosenIndex,
+    HDRLog("[CaptureSource] selected output %ls  %dx%d  HDR=%d",
+           outDesc_.DeviceName,
            desktopRect_.right - desktopRect_.left,
            desktopRect_.bottom - desktopRect_.top,
            (int)isHDR_);
@@ -401,14 +367,13 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
     return hasFrame_;
 }
 
-// Re-resolve the selected output through a fresh factory. DXGI caches output
+// Look the wanted display up again through a fresh factory. DXGI caches output
 // descriptions per factory, so after a display change the objects held here
-// still report the old HDR state and desktop rectangle. No-op when the output
-// can't be found (unplugged): the next duplicator attempt tries again.
+// still report the old HDR state and desktop rectangle. A display that is gone
+// leaves nothing selected, and the next duplicator attempt looks again.
 bool CaptureSource::RefreshOutput() {
-    if (!outDesc_.DeviceName[0]) return SelectOutput(requestedPoint_, requestedIndex_);
-    const std::wstring name = outDesc_.DeviceName;
-    return SelectOutput(POINT{0, 0}, -1, name.c_str());
+    if (wantedName_.empty()) return SelectOutput(nullptr, requestedPoint_);
+    return SelectOutput(wantedName_.c_str(), POINT{});
 }
 
 // A retarget drops the previous output's frame: if the new output can't be
@@ -416,13 +381,25 @@ bool CaptureSource::RefreshOutput() {
 // under the new one's name and rectangle.
 bool CaptureSource::RetargetToPoint(POINT pickPoint) {
     ReleaseDuplicator();
-    if (!SelectOutput(pickPoint, -1)) return false;
+    ClearOutput();
+    wantedName_.clear();
+    requestedPoint_ = pickPoint;
+    if (!SelectOutput(nullptr, pickPoint)) {
+        if (!output_) HDRLog("[CaptureSource] no attached desktop output found.");
+        return false;
+    }
     return CreateDuplicator();
 }
 
-bool CaptureSource::RetargetToIndex(int outputIndex) {
+bool CaptureSource::RetargetToName(const std::wstring& deviceName) {
+    if (deviceName.empty()) return RetargetToPoint(requestedPoint_);  // no name: the automatic choice
     ReleaseDuplicator();
-    if (!SelectOutput(POINT{0, 0}, outputIndex)) return false;
+    ClearOutput();
+    wantedName_ = deviceName;
+    if (!SelectOutput(wantedName_.c_str(), POINT{})) {
+        if (!output_) HDRLog("[CaptureSource] %ls is not attached; waiting for it.", wantedName_.c_str());
+        return false;
+    }
     return CreateDuplicator();
 }
 

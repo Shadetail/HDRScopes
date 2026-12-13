@@ -248,6 +248,30 @@ static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProc(hwnd, msg, wp, lp);
 }
 
+// The captured display is saved by its Windows device name (\\.\DISPLAYn).
+// Those are ASCII, and settings.ini holds them as plain bytes.
+static std::wstring WideName(const std::string& s) { return std::wstring(s.begin(), s.end()); }
+static std::string NarrowName(const std::wstring& s) {
+    std::string out;
+    for (const wchar_t c : s) out += c < 128 ? (char)c : '?';
+    return out;
+}
+
+// A display's Windows number: the digits that end its device name. -1 when
+// the name has none.
+static int DisplayNumber(const std::wstring& deviceName) {
+    const size_t d = deviceName.find_last_not_of(L"0123456789");
+    if (d == std::wstring::npos || d + 1 >= deviceName.size()) return -1;
+    return _wtoi(deviceName.c_str() + d + 1);
+}
+
+// "Display 2", or the device name itself when it carries no number.
+static void DisplayLabel(const std::wstring& deviceName, char* b, size_t n) {
+    const int num = DisplayNumber(deviceName);
+    if (num >= 0) snprintf(b, n, "Display %d", num);
+    else snprintf(b, n, "%s", NarrowName(deviceName).c_str());
+}
+
 static POINT DefaultCapturePoint() {
     auto outs = CaptureSource::EnumerateOutputs();
     for (auto& o : outs) if (o.hdr) return POINT{ (o.rect.left + o.rect.right) / 2, (o.rect.top + o.rect.bottom) / 2 };
@@ -315,7 +339,6 @@ static void ScopePickerChip(int i, ImVec2 pos, bool selected) {
 // edge (see the main loop).
 static const float kSidebarW = 348.0f;  // 1x px
 
-// A topology change can renumber the selected display during acquisition.
 static bool AcquireCaptureFrame(UINT timeoutMs = 8) {
     // A change elsewhere in the display layout can move this output's desktop
     // origin without invalidating its duplication, and regions and the probe
@@ -324,45 +347,64 @@ static bool AcquireCaptureFrame(UINT timeoutMs = 8) {
         g_displayChanged = false;
         g_capture.InvalidateOutput();
     }
-    const int previousIndex = g_capture.OutputIndex();
-    const bool ready = g_capture.AcquireFrame(timeoutMs);
-    if (previousIndex >= 0 && g_set.outputIndex == previousIndex && g_capture.OutputIndex() >= 0)
-        g_set.outputIndex = g_capture.OutputIndex();
-    return ready;
+    return g_capture.AcquireFrame(timeoutMs);
 }
 
 static void SettingsSourceTab() {
     const float u = UiScale();
     ui::Section("Capture");
     auto outs = CaptureSource::EnumerateOutputs();
-    const std::wstring currentName = g_capture.DeviceName();
+    const std::wstring wanted = g_capture.WantedName();
+    const bool usingTest = g_set.debugShowTestPattern && g_set.useTestPattern;
     // Named by Windows' own display number (the digits of the DISPLAYn device
     // name), so it matches Settings > Display; the output index is the fallback.
     auto outLabel = [](const CaptureSource::OutputInfo& o, char* b, size_t n) {
-        int num = o.index;
-        const size_t d = o.name.find_last_not_of(L"0123456789");
-        if (d != std::wstring::npos && d + 1 < o.name.size()) num = _wtoi(o.name.c_str() + d + 1);
+        int num = DisplayNumber(o.name);
+        if (num < 0) num = o.index;
         snprintf(b, n, "%d  \xC2\xB7  %d \xC3\x97 %d  \xC2\xB7  %s", num, o.rect.right - o.rect.left, o.rect.bottom - o.rect.top, o.hdr ? "HDR" : "SDR");
     };
     char preview[128] = "None";
-    for (auto& o : outs) if (o.name == currentName) outLabel(o, preview, sizeof(preview));
+    const auto current = std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.name == wanted; });
+    // The list just read is the latest word on whether that display is
+    // attached: the capture's own is from its last attempt at a frame, and
+    // the test pattern makes none. A display that is not there is the one
+    // HDRScopes waits for; nothing else is captured in its place (see
+    // g_emptyTitle).
+    const bool attached = current != outs.end();
+    const bool wantedMissing = !wanted.empty() && !attached;
+    if (current != outs.end()) outLabel(*current, preview, sizeof(preview));
+    if (wantedMissing) {
+        // Name what is being waited for.
+        const int num = DisplayNumber(wanted);
+        if (num >= 0) snprintf(preview, sizeof(preview), "%d  \xC2\xB7  not connected", num);
+        else snprintf(preview, sizeof(preview), "%s  \xC2\xB7  not connected", NarrowName(wanted).c_str());
+    }
     ui::BeginRow("Display");
     if (ui::BeginCombo("##monitor", preview)) {
         for (auto& o : outs) {
             char b[128]; outLabel(o, b, sizeof(b));
-            if (ui::ComboItem(b, o.name == currentName)) { g_capture.RetargetToIndex(o.index); g_set.outputIndex = o.index; }
+            if (ui::ComboItem(b, o.name == wanted)) { g_capture.RetargetToName(o.name); g_set.outputName = NarrowName(o.name); }
         }
         ui::EndCombo();
     }
     ui::EndRow();
-    UiTip("The monitor whose signal is scoped, by its Windows display number.");
-    char info[160];
-    snprintf(info, sizeof(info), "Captured: %u \xC3\x97 %u %s  \xC2\xB7  SDR white: %.0f nits",
-             g_capture.Width(), g_capture.Height(), g_capture.IsHDR() ? "HDR scRGB" : "SDR", g_sdrWhiteNits);
-    ui::Hint(info);
-    if (!g_capture.IsLive())
-        ui::Hint("Capture of this display is unavailable right now. A display connected "
-                 "to a different GPU than the one HDRScopes runs on can't be captured.");
+    UiTip("The monitor whose signal is scoped, by its Windows display number. It is "
+          "remembered by that number, and no other display stands in for it while "
+          "it is not connected.");
+    if (usingTest) {
+        ui::Hint("Test pattern active - scoping the full source");
+    } else if (wantedMissing) {
+        ui::Hint("This display is not connected, so nothing is scoped. Scoping starts by "
+                 "itself when it is back.");
+    } else {
+        char info[160];
+        snprintf(info, sizeof(info), "Captured: %u \xC3\x97 %u %s  \xC2\xB7  SDR white: %.0f nits",
+                 g_capture.Width(), g_capture.Height(), g_capture.IsHDR() ? "HDR scRGB" : "SDR", g_sdrWhiteNits);
+        ui::Hint(info);
+        if (!g_capture.IsLive())
+            ui::Hint("Capture of this display is unavailable right now. A display connected "
+                     "to a different GPU than the one HDRScopes runs on can't be captured.");
+    }
 
     static const char* kRegion[] = { "Full", "Window", "Rect" };
     static const char* kRegionTips[] = {
@@ -371,6 +413,8 @@ static void SettingsSourceTab() {
         "Scope a fixed screen rectangle: drag one with the button below, or type desktop coordinates." };
     ui::SegmentedRow("Region", &g_set.regionMode, kRegion, 3, kRegionTips);
 
+    // The picker covers the captured display; with none there is nothing to pick on.
+    ImGui::BeginDisabled(!attached);
     if (ui::Button("Select region on screen\xE2\x80\xA6", ImVec2(-FLT_MIN, 0.0f))) {
         g_pickArmUntil = 0;  // the modal rectangle picker takes over the cursor
         ShowWindow(g_hwnd, SW_HIDE);
@@ -384,8 +428,7 @@ static void SettingsSourceTab() {
             AcquireCaptureFrame(8);
             Sleep(4);
         }
-        RECT outRect = g_capture.DesktopRect();
-        if (outRect.right <= outRect.left) outRect = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        const RECT outRect = g_capture.DesktopRect();
         regionpicker::Source src;
         src.device = g_d3d.Device();
         src.appWindow = g_hwnd;
@@ -396,7 +439,15 @@ static void SettingsSourceTab() {
         // white sets its UI brightness (honouring the follow preference).
         src.uiBrightness = (g_capture.IsHDR() && g_set.uiFollowSdrWhite) ? g_sdrWhiteNits / 80.0f : 1.0f;
         RECT picked;
-        bool got = regionpicker::PickScreenRegion(src, outRect, picked);
+        // The display can disappear or move during the wait, even while
+        // capture retries are throttled. Cancel if its rectangle is stale.
+        bool got = false;
+        for (const auto& o : CaptureSource::EnumerateOutputs()) {
+            if (o.name == wanted && EqualRect(&o.rect, &outRect)) {
+                got = regionpicker::PickScreenRegion(src, outRect, picked);
+                break;
+            }
+        }
         ShowWindow(g_hwnd, SW_SHOW); SetForegroundWindow(g_hwnd);
         if (got) {
             g_set.dragRect[0] = picked.left; g_set.dragRect[1] = picked.top;
@@ -404,6 +455,7 @@ static void SettingsSourceTab() {
             g_set.regionMode = 2;
         }
     }
+    ImGui::EndDisabled();
     UiTip("Drag a rectangle on the captured monitor to scope just that area (switches Region to Rect).");
     if (g_set.regionMode == 1) {
         if (ui::Button("Pick window under cursor (2 s)", ImVec2(-FLT_MIN, 0.0f))) g_pickArmUntil = GetTickCount64() + 2000;
@@ -415,9 +467,7 @@ static void SettingsSourceTab() {
         // Confirm what the pick grabbed. Without a window on the captured
         // display nothing is scoped (the scopes say so too).
         std::wstring wt = PickedWindowTitle();
-        if (g_set.debugShowTestPattern && g_set.useTestPattern) {
-            ui::Hint("Test pattern active - scoping the full source");
-        } else if (!wt.empty() && PickedWindowCropActive()) {
+        if (!wt.empty() && PickedWindowCropActive()) {
             char u8[256];
             WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), -1, u8, sizeof(u8), nullptr, nullptr);
             ImGui::TextWrapped("Scoping: %s", u8);
@@ -430,9 +480,7 @@ static void SettingsSourceTab() {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputInt4("##rect", g_set.dragRect);
         UiTip("The captured rectangle in desktop coordinates: left, top, width, height.");
-        if (g_set.debugShowTestPattern && g_set.useTestPattern) {
-            ui::Hint("Test pattern active - scoping the full source");
-        } else if (g_emptyIsRegion) {
+        if (g_emptyIsRegion) {
             char why[160]; snprintf(why, sizeof(why), "%s - nothing is scoped", g_emptyTitle);
             ui::Hint(why);
         }
@@ -640,7 +688,7 @@ static void SettingsAppTab() {
         // Keep the window placement; reset everything else to defaults.
         Settings def;
         def.wndL = g_set.wndL; def.wndT = g_set.wndT; def.wndR = g_set.wndR; def.wndB = g_set.wndB;
-        def.wndShow = g_set.wndShow; def.outputIndex = g_set.outputIndex;
+        def.wndShow = g_set.wndShow; def.outputName = g_set.outputName;
         g_set = def;
         if (g_set.checkForUpdates) updatecheck::StartAsync();
     }
@@ -1170,8 +1218,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_blur.Init(g_d3d.Device());
     g_probe.Init(g_d3d.Device());
     g_peaks.Init(g_d3d.Device());
-    g_capture.Init(g_d3d.Device(), g_set.outputIndex >= 0 ? POINT{ 0,0 } : DefaultCapturePoint());
-    if (g_set.outputIndex >= 0) g_capture.RetargetToIndex(g_set.outputIndex);
+    g_capture.Init(g_d3d.Device());
+    // A settings file from before the display was saved by name holds its
+    // position in DXGI's output list. The display at that position now is
+    // taken to be the one that was picked; with none there the choice is lost,
+    // and the automatic one beats adopting a display nobody picked.
+    if (g_set.legacyOutputIndex >= 0) {
+        for (auto& o : CaptureSource::EnumerateOutputs())
+            if (o.index == g_set.legacyOutputIndex) g_set.outputName = NarrowName(o.name);
+        g_set.legacyOutputIndex = -1;
+    }
+    if (g_set.outputName.empty()) g_capture.RetargetToPoint(DefaultCapturePoint());
+    else g_capture.RetargetToName(WideName(g_set.outputName));
     for (auto& p : g_panels) p.Init(g_d3d.Device());
 
     // Lock/unlock arrive as WM_WTSSESSION_CHANGE. (The state at launch is not
@@ -1185,10 +1243,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     LARGE_INTEGER prev; QueryPerformanceCounter(&prev);
 
     bool occluded = false;  // the last Present reported DXGI_STATUS_OCCLUDED
-    int whiteOutputIndex = -1;
+    std::wstring whiteOutput;           // display the SDR white was last queried for
     bool whiteOutputHDR = false;
     ULONGLONG captureMissingSince = 0;  // when the display stopped giving frames (0: it gives them)
-    int captureMissingOutput = -1;
+    std::wstring captureMissingOutput;
     bool running = true;
     while (running) {
         MSG msg;
@@ -1258,19 +1316,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // display just switched to gets the same moment.
         const bool captureMissing = !usingTest && !srcSRV;
         if (!captureMissing) captureMissingSince = 0;
-        else if (!captureMissingSince || captureMissingOutput != g_capture.OutputIndex()) captureMissingSince = now;
-        captureMissingOutput = g_capture.OutputIndex();
+        else if (!captureMissingSince || captureMissingOutput != g_capture.WantedName()) captureMissingSince = now;
+        captureMissingOutput = g_capture.WantedName();
 
-        // AcquireFrame can rediscover a moved output or an HDR mode change.
-        if (now - g_lastSdrQuery > 1000 || whiteOutputIndex != g_capture.OutputIndex() || whiteOutputHDR != g_capture.IsHDR()) {
-            whiteOutputIndex = g_capture.OutputIndex();
+        // AcquireFrame can rediscover an HDR mode change.
+        if (now - g_lastSdrQuery > 1000 || whiteOutput != g_capture.WantedName() || whiteOutputHDR != g_capture.IsHDR()) {
+            whiteOutput = g_capture.WantedName();
             whiteOutputHDR = g_capture.IsHDR();
             // An SDR output is captured as 8-bit sRGB and linearized so that
             // 1.0 is its white: by the scRGB convention that is 80 nits,
-            // whatever the query returns for a display with HDR off.
-            const std::wstring capDev = g_capture.DeviceName();
-            g_sdrWhiteNits = capDev.empty() ? sdrwhite::QueryPrimaryNits(200.0f)
-                           : whiteOutputHDR ? sdrwhite::QueryNits(capDev.c_str(), 200.0f) : 80.0f;
+            // whatever the query returns for a display with HDR off. (Nothing
+            // is scoped while the display is away, so its number is idle then.)
+            g_sdrWhiteNits = whiteOutput.empty() ? sdrwhite::QueryPrimaryNits(200.0f)
+                           : whiteOutputHDR ? sdrwhite::QueryNits(whiteOutput.c_str(), 200.0f) : 80.0f;
             MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
             if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
                 g_uiSdrWhiteNits = sdrwhite::QueryNits(mi.szDevice, 200.0f);
@@ -1290,7 +1348,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         int cx = 0, cy = 0, cw = (int)srcW, ch = (int)srcH;
         g_emptyTitle = g_emptyHint = nullptr; g_emptyIsRegion = false;
         if (captureMissing) {
-            if (now - captureMissingSince >= 1000) {
+            if (now - captureMissingSince < 1000) {
+                // (not yet: see captureMissingSince)
+            } else if (!g_capture.WantedName().empty() && !g_capture.IsAttached()) {
+                // The display to capture is not there. No other display is
+                // scoped in its place, not even at start-up: it would pass
+                // for the one that was picked.
+                static char title[96];
+                char label[64]; DisplayLabel(g_capture.WantedName(), label, sizeof(label));
+                snprintf(title, sizeof(title), "%s is not connected", label);
+                g_emptyTitle = title;
+                g_emptyHint = "Pick another under Settings > Source.\nScoping starts by itself when it is back.";
+            } else {
                 g_emptyTitle = "This display can't be captured right now";
                 g_emptyHint = "It may be disconnected, or connected to a different GPU than the one "
                               "HDRScopes runs on.\nHDRScopes keeps trying.";

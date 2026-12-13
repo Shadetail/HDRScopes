@@ -22,11 +22,15 @@
 
 class CaptureSource {
 public:
-    bool Init(ID3D11Device* device, POINT pickPoint);
-    // Retarget to whichever output contains pickPoint (runtime monitor switch).
+    // Selects nothing: follow with one of the two Retarget calls.
+    void Init(ID3D11Device* device);
+    // The automatic choice: the display containing pickPoint, or failing that
+    // the first one attached. Once found it is held by name like a chosen one.
     bool RetargetToPoint(POINT pickPoint);
-    // Retarget to a specific output index across all adapters (0-based).
-    bool RetargetToIndex(int outputIndex);
+    // The display with this Windows device name (\\.\DISPLAYn), and no other:
+    // while it is not attached nothing is captured, and AcquireFrame picks it
+    // up when it comes back.
+    bool RetargetToName(const std::wstring& deviceName);
 
     // Poll once. Returns true if a usable texture is available (fresh or reused).
     // Never blocks longer than ~timeoutMs.
@@ -39,8 +43,13 @@ public:
     UINT Width()  const { return hasFrame_ ? width_ : 0; }
     UINT Height() const { return hasFrame_ ? height_ : 0; }
     RECT DesktopRect() const { return desktopRect_; }
-    std::wstring DeviceName() const { return outDesc_.DeviceName; }
-    int  OutputIndex() const { return curOutputIndex_; }
+    // The display being captured or waited for, by device name. Empty only
+    // while the automatic choice has found no display at all.
+    const std::wstring& WantedName() const { return wantedName_; }
+    // That display is attached to the desktop, as of the last look (each
+    // attempt to get a duplicator looks again). An attached display can still
+    // refuse to be captured: see IsLive.
+    bool IsAttached() const { return output_ != nullptr; }
     bool IsHDR() const { return isHDR_; }
     DXGI_FORMAT Format() const { return format_; }
     bool HasFrame() const { return hasFrame_; }
@@ -54,12 +63,15 @@ public:
     // Changes even when a replacement duplicator reuses the same texture.
     UINT64 SourceSerial() const { return sourceSerial_; }
 
-    // Enumerate outputs for the picker UI. Returns count; fills names/rects.
+    // The attached outputs, for the picker UI. index is the output's position
+    // among all outputs of all adapters, unattached ones included: what
+    // settings files used to store, and not stable across display changes.
     struct OutputInfo { std::wstring name; RECT rect; bool hdr; int index; };
     static std::vector<OutputInfo> EnumerateOutputs();
 
 private:
-    bool SelectOutput(POINT pt, int explicitIndex, const wchar_t* deviceName = nullptr);
+    bool SelectOutput(const wchar_t* deviceName, POINT pt);
+    void ClearOutput();
     bool RefreshOutput();
     bool CreateDuplicator();
     void ReleaseDuplicator();
@@ -97,8 +109,7 @@ private:
     bool  frameHeld_ = false;
     UINT64 frameSerial_ = 0;
     UINT64 sourceSerial_ = 0;
-    int   curOutputIndex_ = -1;
-    POINT requestedPoint_ = {};
-    int   requestedIndex_ = -1;
+    std::wstring wantedName_;        // the display to capture; survives its absence
+    POINT requestedPoint_ = {};      // automatic choice, until it has found a display
     ULONGLONG lastDupAttemptMs_ = 0;
 };

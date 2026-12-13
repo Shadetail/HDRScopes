@@ -96,7 +96,7 @@ void Settings::Save() const {
     W(o, "useTestPattern", useTestPattern);
     W(o, "checkForUpdates", checkForUpdates);
     W(o, "skipUpdateVersion", skipUpdateVersion);
-    W(o, "outputIndex", outputIndex);
+    W(o, "outputName", outputName);
     W(o, "regionMode", regionMode);
     for (int i = 0; i < 4; ++i) { char k[32]; snprintf(k, 32, "dragRect%d", i); W(o, k, dragRect[i]); }
     W(o, "layout", (int)layout);
@@ -201,7 +201,15 @@ void Settings::Load() {
     useTestPattern = kv.getb("useTestPattern", useTestPattern);
     checkForUpdates = kv.getb("checkForUpdates", checkForUpdates);
     skipUpdateVersion = kv.gets("skipUpdateVersion", skipUpdateVersion);
-    outputIndex = kv.geti("outputIndex", outputIndex);
+    // The display used to be saved as its position in DXGI's output list,
+    // which a display change can reorder. A file from then has no name.
+    if (kv.has("outputName")) {
+        outputName = kv.gets("outputName", outputName);
+        // (a file saved with other line endings leaves a CR on the value)
+        while (!outputName.empty() && (unsigned char)outputName.back() <= ' ') outputName.pop_back();
+    } else {
+        legacyOutputIndex = kv.geti("outputIndex", legacyOutputIndex);
+    }
     regionMode = kv.geti("regionMode", regionMode);
     for (int i = 0; i < 4; ++i) { char k[32]; snprintf(k, 32, "dragRect%d", i); dragRect[i] = kv.geti(k, dragRect[i]); }
     const int panels = kv.geti("layout", (int)layout);
