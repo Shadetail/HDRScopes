@@ -47,6 +47,11 @@ so every release ships with a readable summary.
   display isn't connected when HDRScopes starts, nothing is scoped and the
   scopes say so; it used to quietly scope another display instead. Scoping
   starts by itself when the display is back.
+- The pixel / peak readout fits itself to narrow panels (quad layout, small
+  windows): it drops its row names, then the PEAK / PIXEL badge, then closes
+  up its columns, and finally uses smaller type, instead of covering the
+  waveform's nit labels and spilling into the next panel. It also keeps
+  clear of reference-line tags where it can.
 - "Per pixel" quality really reads every pixel of regions taller than 4320
   px (a 5K monitor in portrait) in the histogram, vectorscope and CIE scope.
 - Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets

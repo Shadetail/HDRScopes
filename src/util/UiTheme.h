@@ -13,7 +13,7 @@
 #include <cmath>
 
 // Font roles, in the order BuildUiFonts (UiFonts.h) adds them to the atlas.
-enum class UiFont { Body = 0, Bold, Small, SmallBold, Large };
+enum class UiFont { Body = 0, Bold, Small, SmallBold, Large, Tiny, TinyBold, Micro };
 
 namespace ui {
 

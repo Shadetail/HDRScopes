@@ -59,7 +59,11 @@ probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
 top (a chip per panel for the scope type and that scope's settings, a toolbar
 for zoom / layout / settings, the pixel-or-peak readout) and the settings
 sidebar docked on the right (it overlays the scopes when the window is too
-narrow to dock). The scope chips and toolbar fade while the mouse is outside
+narrow to dock). The readout stays inside its panel, between the scope's axis
+labels: `DrawHoverReadout` measures a ladder of ever more compact forms (row
+names off, badge off, tight cells, then smaller type) and draws the first
+that fits beside the chips, the toolbar and the waveform's reference-line
+tags (`IScope::PlotHandles`). The scope chips and toolbar fade while the mouse is outside
 the window. Scopes receive the same fade through `ScopeFrame::controlsAlpha`.
 The waveform applies it to its reference-line tags (the number in a tag goes
 only half as transparent) and shows a hot or dragged tag at full opacity. The

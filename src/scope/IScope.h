@@ -71,6 +71,9 @@ inline void DrawPlotTag(ImDrawList* dl, ImVec2 p, ImU32 col, const char* txt) {
 
 struct Margins { float l = 0, r = 0, t = 0, b = 0; };
 
+// Screen rectangle of a control that floats over the plots.
+struct ControlRect { ImVec2 min, max; };
+
 class IScope {
 public:
     virtual ~IScope() {}
@@ -87,6 +90,10 @@ public:
     virtual ID3D11ShaderResourceView* Result() const = 0;
     // Non-const Settings so overlays can handle interaction (ref-line drag, etc).
     virtual void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) = 0;
+    // The handles this frame's DrawOverlay put on the plot (the waveform's
+    // reference-line tags), for the floating readout to keep clear of. Null
+    // when there are none.
+    virtual const std::vector<ControlRect>* PlotHandles() const { return nullptr; }
     virtual void DrawControls(Settings&) = 0;
     virtual void Shutdown() = 0;
 };

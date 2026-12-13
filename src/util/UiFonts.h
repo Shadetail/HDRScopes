@@ -36,6 +36,10 @@ inline void BuildUiFonts(ImGuiIO& io, float s) {
         addRole("segoeui.ttf", 15.0f);       // Small
         addRole("seguisb.ttf", 15.0f);       // SmallBold
         addRole("seguisb.ttf", 21.0f);       // Large
+        // The readout's smaller cuts, for panels too narrow for the sizes above.
+        addRole("segoeui.ttf", 13.0f);       // Tiny
+        addRole("seguisb.ttf", 13.0f);       // TinyBold
+        addRole("segoeui.ttf", 11.0f);       // Micro
         return;
     }
 

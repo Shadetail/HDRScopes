@@ -16,6 +16,7 @@ public:
     void Render(UINT outW, UINT outH, const ScopeFrame&, const Settings&) override;
     ID3D11ShaderResourceView* Result() const override { return rtSRV_.Get(); }
     void DrawOverlay(ImDrawList*, const ScopeFrame&, Settings&) override;
+    const std::vector<ControlRect>* PlotHandles() const override;
     void DrawControls(Settings&) override;
     void Shutdown() override;
 
@@ -62,4 +63,6 @@ private:
 
     float dragOffsetY_ = 0.0f;
     int  draggingRef_ = -1;
+    std::vector<ControlRect> refTags_;  // reference-line tags as last drawn
+    int  refTagsFrame_ = -1;            // ImGui frame they were drawn in
 };

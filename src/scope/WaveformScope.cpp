@@ -270,6 +270,11 @@ double WaveformScope::ScreenYToNits(float y, const ScopeFrame& f, const Settings
     return pq::Pos01ToNits(std::clamp(pos01, 0.0, 1.0));
 }
 
+// (a panel that skipped its overlay this frame has no tags on screen)
+const std::vector<ControlRect>* WaveformScope::PlotHandles() const {
+    return refTagsFrame_ == ImGui::GetFrameCount() && !refTags_.empty() ? &refTags_ : nullptr;
+}
+
 void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
     const float top = f.graphP0.y, bot = f.graphP1.y;
     const float left = f.graphP0.x, right = f.graphP1.x;
@@ -366,6 +371,8 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
     int clickedRef = -1;
     bool clickedTag = false;
     float closestLine = FLT_MAX;
+    refTags_.clear();
+    refTagsFrame_ = ImGui::GetFrameCount();
     dl->PushClipRect(f.graphP0, f.graphP1, true);
     for (size_t i = 0; i < s.refLines.size(); ++i) {
         if (!s.refLines[i].enabled) continue;
@@ -376,6 +383,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         const float gripW = 7.0f * u;
         const ImVec2 tp(left + 8.0f * u, std::max(top + u, y - ts.y - 5.0f * u));
         const ImVec2 a(tp.x - 5.0f * u, tp.y - 1.0f * u), b(tp.x + gripW + 5.0f * u + ts.x + 5.0f * u, tp.y + ts.y + 1.0f * u);
+        refTags_.push_back({ a, b });
         const bool onTag = ImGui::IsMouseHoveringRect(a, b);
         const bool grabbed = draggingRef_ == (int)i;
         const bool hot = grabbed || (draggingRef_ < 0 && f.graphHovered && (onTag || fabsf(io.MousePos.y - y) < 5.0f * u));

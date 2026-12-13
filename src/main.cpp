@@ -824,8 +824,6 @@ static void Sdr8(float scrgb, float sdrNorm, char* out, size_t n) {
     snprintf(out, n, "%d", code);
 }
 
-struct ControlRect { ImVec2 min, max; };
-
 static ControlRect PlacePanelChips(ImVec2 pos, ImVec2 size, float left, float right,
                                    const ControlRect& toolbar, const ControlRect placed[], int count) {
     pos.x = std::clamp(pos.x, left, std::max(left, right - size.x));
@@ -844,13 +842,6 @@ static ControlRect PlacePanelChips(ImVec2 pos, ImVec2 size, float left, float ri
     return { pos, ImVec2(pos.x + size.x, pos.y + size.y) };
 }
 
-// L/R/G/B nit readout (+ optional 8-bit SDR) top-center. Shows the hovered
-// pixel when the cursor is over the target region; otherwise falls back to the
-// per-channel PEAKS of the region (four independent maxima — the brightest
-// pixel in luminance is not necessarily the brightest in any one channel). A
-// badge says which of the two it is. The optional average luminance is a
-// region statistic, so it trails the channels in both modes. Values sit in
-// fixed-width cells, so the block neither shifts nor resizes as they change.
 // Text word-wrapped to `wrap` (a '\n' also breaks) and centred on cx line by
 // line. Returns its height; only measures when dl is null.
 static float CenteredText(ImDrawList* dl, ImFont* f, float cx, float y, float wrap, ImU32 col, const char* text) {
@@ -891,10 +882,46 @@ static void DrawEmptyState(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const char* tit
     dl->PopClipRect();
 }
 
+// A font at a draw size. The readout shrinks through sizes the atlas has no
+// cut for (and a fallback atlas holds a single font for every role); those
+// are drawn scaled.
+struct Face {
+    ImFont* f = nullptr;
+    float px = 0.0f;
+    float Scale() const { return px / f->FontSize; }
+    float W(const char* t, const char* end = nullptr) const { return f->CalcTextSizeA(px, FLT_MAX, 0.0f, t, end).x; }
+    float Advance(char c) const { return f->GetCharAdvance((ImWchar)(unsigned char)c) * Scale(); }
+    float Ascent() const { return f->Ascent * Scale(); }
+    Face Scaled(float k) const { return Face{ f, px * k }; }
+};
+static Face FaceOf(UiFont role) { ImFont* f = ui::Font(role); return Face{ f, f->FontSize }; }
+// The role's own cut, or where the atlas has none, `base` at `ratio` of its size.
+static Face FaceOf(UiFont role, UiFont base, float ratio) {
+    ImFont* f = ui::Font(role); ImFont* b = ui::Font(base);
+    return f != b ? Face{ f, f->FontSize } : Face{ b, b->FontSize * ratio };
+}
+
+// L/R/G/B nit readout (+ optional 8-bit SDR) at the top of a panel. Shows the
+// hovered pixel when the cursor is over the target region; otherwise falls
+// back to the per-channel PEAKS of the region (four independent maxima — the
+// brightest pixel in luminance is not necessarily the brightest in any one
+// channel). A badge says which of the two it is. The optional average
+// luminance is a region statistic, so it trails the channels in both modes.
+// Values sit in fixed-width cells, so the block neither shifts nor resizes as
+// they change.
+//
+// a0..a1 is the panel (the part of it that shows), keepL / keepR the strips
+// along its sides that hold the scope's axis labels, handles the scope's own
+// controls on the plot (the waveform's reference-line tags; may be null). The
+// readout stays between the strips and clear of the toolbar, the chips and
+// the handles: it is laid out in ever more compact forms until one fits (see
+// the ladder below), so a narrow panel gets a smaller readout, not one that
+// covers the labels or spills into the neighbouring panel.
 static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float sdrNits,
                              const float peakLRGB[4], float avgLum, bool peaksValid,
-                             ImVec2 a0, ImVec2 a1, ImVec2 area0, ImVec2 area1,
-                             const ControlRect& toolbar, const ControlRect chips[], int count, int panel) {
+                             ImVec2 a0, ImVec2 a1, float keepL, float keepR,
+                             const ControlRect& toolbar, const ControlRect chips[], int count,
+                             const std::vector<ControlRect>* handles) {
     if (!s.showHoverReadout) return;
     const bool peaks = !probe.probeValid;
     if (peaks && !peaksValid) return;
@@ -927,6 +954,10 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     // kSlot is the longest string; integers up to seven digits are narrower.
     const int kDecimals = 6;
     const char* const kSlot = "0.000000";
+    // Only values under 0.1 nits run that long. Everything from there up (and
+    // a plain 0) fits six characters, which is the slot of the tight forms
+    // for as long as no value needs more.
+    const char* const kSlotShort = "0.0000";
     FormatNits(std::max(0.0, lum) * 80.0, cells[0].val, sizeof(cells[0].val), kDecimals);
     for (int c = 0; c < 3; ++c) FormatNits(std::max(0.0f, rgb[c]) * 80.0, cells[c + 1].val, sizeof(cells[c + 1].val), kDecimals);
     int ncell = 4;
@@ -938,140 +969,239 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
         const float sn = sdrNits / 80.0f;
         for (int c = 0; c < 3; ++c) Sdr8(rgb[c], sn, cells[c + 1].sub, sizeof(cells[c + 1].sub));
     }
+    // A value that needs the long slot keeps it for a while after, so a
+    // readout hovering around 0.1 nits does not change size with every frame.
+    static double longSlotUntil = 0.0;
+    for (int c = 0; c < ncell; ++c)
+        if (strlen(cells[c].val) > strlen(kSlotShort)) longSlotUntil = ImGui::GetTime() + 2.0;
+    const bool longSlot = ImGui::GetTime() < longSlotUntil;
 
     const float u = UiScale();
-    ImFont* capF = ui::Font(UiFont::Bold);         // channel letters
-    ImFont* badgeF = ui::Font(UiFont::SmallBold);  // PEAK / PIXEL
-    ImFont* subF = ui::Font(UiFont::Small);        // unit, 8-bit row
-    auto width = [](ImFont* f, const char* t) { return f->CalcTextSizeA(f->FontSize, FLT_MAX, 0.0f, t).x; };
-
     const bool twoLine = s.showSdr8bit;
-    const float padX = 12.0f * u, padY = 7.0f * u, capGap = 6.0f * u;
     const char* badge = peaks ? "PEAK" : "PIXEL";
-    const float badgeW = std::max(width(badgeF, "PEAK"), width(badgeF, "PIXEL")) + 14.0f * u;
     // Each row is named at its start: "nits" for the figures, "8-bit SDR"
     // for the code values under them.
     const char* row1 = "nits";
     const char* row2 = "8-bit SDR";
-    const float rowLabW = std::max(width(subF, row1), twoLine ? width(subF, row2) : 0.0f);
 
-    // Large figures when the panel has room for them; a tighter, body-size
-    // variant otherwise (quad layouts, small windows).
-    //
-    // Segoe UI Semibold (the large variant) has proportional figures: its "1"
+    // Segoe UI Semibold (the large figures) has proportional figures: its "1"
     // is a quarter narrower than its "4". Such a font's digits are set one by
     // one on a common whole-pixel advance, so the columns of a figure hold
     // still while its digits change. The regular face is tabular as it is.
-    struct Figures { ImFont* font; float digitW; };  // digitW 0: set as plain text
-    auto figures = [](ImFont* f) {
+    struct Figures { Face face; float digitW; };  // digitW 0: set as plain text
+    auto figures = [](Face f) {
         float lo = FLT_MAX, hi = 0.0f;
         for (char d = '0'; d <= '9'; ++d) {
-            const float adv = f->GetCharAdvance((ImWchar)d);
+            const float adv = f.Advance(d);
             lo = std::min(lo, adv); hi = std::max(hi, adv);
         }
         return Figures{ f, hi - lo > 0.01f ? roundf(hi) : 0.0f };
     };
     auto isDigit = [](char ch) { return ch >= '0' && ch <= '9'; };
     auto figW = [&](const Figures& g, const char* t) {
-        if (g.digitW <= 0.0f) return width(g.font, t);
+        if (g.digitW <= 0.0f) return g.face.W(t);
         float w = 0.0f;
-        for (; *t; ++t) w += isDigit(*t) ? g.digitW : g.font->GetCharAdvance((ImWchar)(unsigned char)*t);
+        for (; *t; ++t) w += isDigit(*t) ? g.digitW : g.face.Advance(*t);
         return w;
     };
-    Figures fig = figures(ui::Font(UiFont::Large));
-    float cellW[5], total = 0.0f, cellGap = 18.0f * u;
-    for (int pass = 0; pass < 2; ++pass) {
-        const float slot = ceilf(figW(fig, kSlot));
-        total = badgeW + 12.0f * u + rowLabW + 12.0f * u;
+
+    // One way of setting the readout, and what it measures.
+    struct Look {
+        Face fig, cap, sub, badge;  // figures, channel letters, 8-bit row and row names, mode badge
+        float m;                    // size of the paddings and gaps next to the full form's
+        bool roomy;                 // the large figures' wider gaps
+        bool showBadge, showRows;
+        bool tight;                 // close gaps, and the short slot while no value needs the long one
+    };
+    struct Layout {
+        Look k; Figures fig;
+        float padX, padY, capGap, cellGap, avgGap, lead, badgeW, rowLabW, cellW[5], total, lineH, bh;
+        float gapBefore(int c) const { return c == 4 ? avgGap : cellGap; }
+    };
+    const float floorPx = 10.0f * u;
+    auto measure = [&](Look k) {
+        // The 8-bit row reaches the readability limit before the main figures.
+        k.sub.px = std::max(k.sub.px, floorPx);
+        Layout L{}; L.k = k; L.fig = figures(k.fig);
+        const float mu = u * k.m;
+        L.padX = (k.tight ? 9.0f : 12.0f) * mu; L.padY = (k.tight ? 5.0f : 7.0f) * mu;
+        L.capGap = (k.tight ? 5.0f : 6.0f) * mu;
+        L.cellGap = (k.roomy ? 18.0f : k.tight ? 8.0f : 11.0f) * mu;
+        L.avgGap = k.tight ? 14.0f * mu : L.cellGap;  // (it holds the rule that sets the average apart)
+        L.lead = 12.0f * mu;
+        const float slot = ceilf(figW(L.fig, k.tight && !longSlot ? kSlotShort : kSlot));
+        L.badgeW = k.showBadge ? std::max(k.badge.W("PEAK"), k.badge.W("PIXEL")) + 14.0f * mu : 0.0f;
+        L.rowLabW = k.showRows ? std::max(k.sub.W(row1), twoLine ? k.sub.W(row2) : 0.0f) : 0.0f;
+        L.total = (k.showBadge ? L.badgeW + L.lead : 0.0f) + (k.showRows ? L.rowLabW + L.lead : 0.0f);
         for (int c = 0; c < ncell; ++c) {
             // (max: an out-of-range value of eight or more digits still must not overlap its neighbor)
-            cellW[c] = width(capF, cells[c].cap) + capGap + std::max(slot, figW(fig, cells[c].val));
-            total += cellW[c] + (c + 1 < ncell ? cellGap : 0.0f);
+            L.cellW[c] = k.cap.W(cells[c].cap) + L.capGap + std::max(slot, figW(L.fig, cells[c].val));
+            L.total += L.cellW[c] + (c > 0 ? L.gapBefore(c) : 0.0f);
         }
-        if (pass == 0 && total + padX * 2.0f > (a1.x - a0.x) * 0.6f) { fig = figures(ui::Font(UiFont::Body)); cellGap = 11.0f * u; }
-        else break;
-    }
-    ImFont* valF = fig.font;
+        L.lineH = k.fig.px;
+        L.bh = L.lineH + (twoLine ? k.sub.px + 1.0f * mu : 0.0f);
+        return L;
+    };
 
-    const float lineH = valF->FontSize, subH = subF->FontSize;
-    const float bh = lineH + (twoLine ? subH + 1.0f * u : 0.0f);
-    const float half = total * 0.5f + padX;
-    float cx = floorf((a0.x + a1.x) * 0.5f);
-    float y = a0.y + 10.0f * u + padY;
-    // Prefer the first row in this panel. A picker already below the
-    // toolbar only obstructs the second row, at its actual position.
-    const float gap = 14.0f * u;
-    const bool chipOnTop = chips[panel].min.y < toolbar.max.y;
-    const float lo = std::max(a0.x + 8.0f * u, chipOnTop ? chips[panel].max.x + gap : a0.x) + half;
-    const float hi = std::min(a1.x - 8.0f * u, toolbar.min.x - gap) - half;
-    if (lo <= hi) {
-        cx = std::clamp(cx, lo, hi);
-    } else {
-        // Keep the whole readout on screen when it is wider than its panel.
-        if (area1.x - area0.x >= 2.0f * half)
-            cx = std::clamp(cx, area0.x + half, area1.x - half);
-        else
-            cx = (area0.x + area1.x) * 0.5f;
-        y = toolbar.max.y + 6.0f * u + padY;
-    }
-    // A zoom chip can extend out of a neighboring panel, too.
-    float oldY;
-    do {
-        oldY = y;
-        for (int i = 0; i < count; ++i) {
-            const ControlRect& c = chips[i];
-            if (cx + half > c.min.x && cx - half < c.max.x &&
-                y + bh + padY > c.min.y && y - padY < c.max.y)
-                y = c.max.y + 6.0f * u + padY;
+    // Where it can go: between the panel's axis labels, in the first of three
+    // rows with room. The top row is shared with the panel's chip and the
+    // toolbar; the one under the toolbar can hold a chip that was moved down;
+    // the third is the first row below those that is free from side to side.
+    const float left = a0.x + keepL, right = a1.x - keepR;
+    const float mid = floorf((a0.x + a1.x) * 0.5f);
+    const float gapX = 14.0f * u, gapY = 6.0f * u;
+    auto blocks = [&](const ControlRect& r, float top, float h, float x0, float x1) {
+        return r.max.y > top && r.min.y < top + h && r.max.x > x0 && r.min.x < x1;
+    };
+    auto freeRow = [&](float top, float h, float x0, float x1) {  // first row at or below top with x0..x1 clear of chips
+        float old;
+        do {
+            old = top;
+            for (int i = 0; i < count; ++i) if (blocks(chips[i], top, h, x0, x1)) top = chips[i].max.y + gapY;
+        } while (old != top);
+        return top;
+    };
+    Layout L{};
+    float cx = 0.0f, y = 0.0f;
+    auto place = [&](const Layout& candidate, bool dodgeHandles) {
+        const float half = candidate.total * 0.5f + candidate.padX, h = candidate.bh + candidate.padY * 2.0f;
+        float top = a0.y + 10.0f * u;
+        for (int row = 0; row < 3; ++row) {
+            if (row == 1) top = toolbar.max.y + gapY;
+            if (row == 2) top = freeRow(top, h, left, right);
+            // What the controls in this row leave free: each takes the side of the panel it is on.
+            float lo = left, hi = right;
+            auto cut = [&](const ControlRect& r, float gap) {
+                if (!blocks(r, top, h, left, right)) return;
+                if ((r.min.x + r.max.x) * 0.5f < mid) lo = std::max(lo, r.max.x + gap);
+                else hi = std::min(hi, r.min.x - gap);
+            };
+            cut(toolbar, gapX);
+            for (int i = 0; i < count; ++i) cut(chips[i], gapX);
+            if (handles && dodgeHandles) for (const ControlRect& r : *handles) cut(r, 8.0f * u);
+            // (and it has to end inside the panel: a short one sends a
+            // two-line form in a lower row across the divider)
+            if (hi - lo < half * 2.0f || top + h > a1.y) continue;
+            L = candidate;
+            cx = std::clamp(mid, lo + half, hi - half);
+            y = top + L.padY;
+            return true;
         }
-    } while (oldY != y);
+        return false;
+    };
 
+    // The ladder, most complete form first; the first that fits is drawn.
+    // Words go before figures, and space before size: the row names, then the
+    // mode badge, then the roomy fixed-width cells (tight), and only then the
+    // type gets smaller, which costs legibility. The tight forms keep every
+    // decimal a value has; when one needs the long slot, a narrow panel takes
+    // the next smaller form instead.
+    const Face bodyF = FaceOf(UiFont::Body), boldF = FaceOf(UiFont::Bold);
+    const Face smallF = FaceOf(UiFont::Small), smallBoldF = FaceOf(UiFont::SmallBold);
+    const float kSmall = 15.0f / 17.0f, kTiny = 13.0f / 17.0f;  // the cuts' sizes next to Body
+    Look smallest{ FaceOf(UiFont::Tiny, UiFont::Body, kTiny), FaceOf(UiFont::TinyBold, UiFont::Bold, kTiny),
+                   FaceOf(UiFont::Micro, UiFont::Small, 11.0f / 15.0f), smallBoldF, kTiny, false, false, false, true };
+    // The single-font fallback starts at 13 px instead of 17 px.
+    smallest.fig.px = std::max(smallest.fig.px, floorPx);
+    smallest.cap.px = std::max(smallest.cap.px, floorPx);
+    const Look ladder[] = {
+        { bodyF, boldF, smallF, smallBoldF, 1.0f, false, true,  true,  false },
+        { bodyF, boldF, smallF, smallBoldF, 1.0f, false, true,  false, false },
+        { bodyF, boldF, smallF, smallBoldF, 1.0f, false, false, false, false },
+        { bodyF, boldF, smallF, smallBoldF, 1.0f, false, false, false, true },
+        { FaceOf(UiFont::Small, UiFont::Body, kSmall), FaceOf(UiFont::SmallBold, UiFont::Bold, kSmall),
+          FaceOf(UiFont::Tiny, UiFont::Small, 13.0f / 15.0f), smallBoldF, kSmall, false, false, false, true },
+        smallest,
+    };
+    const int kSizeEnd[] = { 4, 5, 6 };  // one past the last form of each type size in the ladder
+    // Large figures while they take no more than 0.6 of the panel.
+    const Layout large = measure(Look{ FaceOf(UiFont::Large), boldF, smallF, smallBoldF, 1.0f, true, true, true, false });
+    bool placed = large.total + large.padX * 2.0f <= (a1.x - a0.x) * 0.6f && (place(large, true) || place(large, false));
+    // To stay off the plot's handles the readout gives up words and spacing,
+    // but not type size: when no form of a size fits beside them, the forms
+    // of that size are tried again over them.
+    for (int size = 0, first = 0; !placed && size < 3; first = kSizeEnd[size++])
+        for (int dodge = 1; !placed && dodge >= 0; --dodge)
+            for (int i = first; !placed && i < kSizeEnd[size]; ++i)
+                placed = place(measure(ladder[i]), dodge != 0);
+    // Below the smallest cut the type is drawn scaled, a pixel of height at a
+    // time, down to where it stops being readable.
+    auto scaled = [&](float px) {
+        Look k = smallest;
+        const float t = px / smallest.fig.px;
+        k.fig.px = k.cap.px = px;
+        k.sub = k.sub.Scaled(t); k.m *= t;
+        return k;
+    };
+    // At fractional DPI the last step can be less than a pixel.
+    for (float px = smallest.fig.px; !placed && px > floorPx; ) {
+        px = std::max(floorPx, px - 1.0f);
+        const Layout candidate = measure(scaled(px));
+        placed = place(candidate, true) || place(candidate, false);
+    }
+    if (!placed) {
+        // No room even so. It still must not cover the axis labels: start at
+        // their edge and run on to the right, below the chips there.
+        L = measure(scaled(floorPx));
+        const float w = L.total + L.padX * 2.0f, h = L.bh + L.padY * 2.0f;
+        cx = left + w * 0.5f;
+        y = freeRow(toolbar.max.y + gapY, h, left, left + w) + L.padY;
+    }
+
+    const Look& k = L.k;
+    const float mu = u * k.m;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float x = floorf(cx - total * 0.5f);
+    float x = floorf(cx - L.total * 0.5f);
+    y = floorf(y);
     // Optional dark plate behind the readout for legibility. Nearly opaque:
     // HDR traces behind it can be many times brighter than the text.
     if (s.readoutBg) {
-        const ImVec2 p0(x - padX, y - padY), p1(x + total + padX, y + bh + padY);
-        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 238), 9.0f * u);
-        dl->AddRect(p0, p1, ui::U(ui::col::Line), 9.0f * u);
+        const ImVec2 p0(x - L.padX, y - L.padY), p1(x + L.total + L.padX, y + L.bh + L.padY);
+        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 238), 9.0f * mu);
+        dl->AddRect(p0, p1, ui::U(ui::col::Line), 9.0f * mu);
     }
 
-    // Baselines: captions and row names share the big figures' baseline.
-    const float capY = y + (valF->Ascent - capF->Ascent);
-    const float row1Y = y + (valF->Ascent - subF->Ascent), row2Y = y + lineH + 1.0f * u;
+    // Baselines: captions and row names share the figures' baseline.
+    const float capY = y + (k.fig.Ascent() - k.cap.Ascent());
+    const float row1Y = y + (k.fig.Ascent() - k.sub.Ascent()), row2Y = y + L.lineH + 1.0f * mu;
 
     // Mode badge: filled for the live pixel sample, quiet for frame peaks.
-    {
-        const ImVec2 b0(x, floorf(y + (lineH - badgeF->FontSize) * 0.5f - 2.0f * u)), b1(x + badgeW, b0.y + badgeF->FontSize + 6.0f * u);
-        dl->AddRectFilled(b0, b1, ui::U(peaks ? 0x373737 : ui::col::Accent), 4.0f * u);
-        const float tw = width(badgeF, badge);
-        dl->AddText(badgeF, badgeF->FontSize, ImVec2(floorf(x + (badgeW - tw) * 0.5f), b0.y + 3.0f * u),
+    if (k.showBadge) {
+        const ImVec2 b0(x, floorf(y + (L.lineH - k.badge.px) * 0.5f - 2.0f * mu)), b1(x + L.badgeW, b0.y + k.badge.px + 6.0f * mu);
+        dl->AddRectFilled(b0, b1, ui::U(peaks ? 0x373737 : ui::col::Accent), 4.0f * mu);
+        const float tw = k.badge.W(badge);
+        dl->AddText(k.badge.f, k.badge.px, ImVec2(floorf(x + (L.badgeW - tw) * 0.5f), b0.y + 3.0f * mu),
                     ui::U(peaks ? ui::col::Text : ui::col::OnAccent), badge);
+        x += L.badgeW + L.lead;
     }
-    x += badgeW + 12.0f * u;
-    dl->AddText(subF, subF->FontSize, ImVec2(x, row1Y), dim, row1);
-    if (twoLine) dl->AddText(subF, subF->FontSize, ImVec2(x, row2Y), dim, row2);
-    x += rowLabW + 12.0f * u;
+    if (k.showRows) {
+        dl->AddText(k.sub.f, k.sub.px, ImVec2(x, row1Y), dim, row1);
+        if (twoLine) dl->AddText(k.sub.f, k.sub.px, ImVec2(x, row2Y), dim, row2);
+        x += L.rowLabW + L.lead;
+    }
     for (int c = 0; c < ncell; ++c) {
-        if (c == 4)  // the average is a different kind of number: set it apart
-            dl->AddLine(ImVec2(x - cellGap * 0.5f, y + 2.0f * u), ImVec2(x - cellGap * 0.5f, y + lineH - 1.0f * u), ui::U(0x454545));
-        const float capW = width(capF, cells[c].cap) + capGap;
-        dl->AddText(capF, capF->FontSize, ImVec2(x, capY), cells[c].capCol, cells[c].cap);
-        if (fig.digitW <= 0.0f) {
-            dl->AddText(valF, valF->FontSize, ImVec2(x + capW, y), white, cells[c].val);
+        if (c > 0) x += L.gapBefore(c);
+        if (c == 4) {  // the average is a different kind of number: set it apart
+            const float rx = floorf(x - L.avgGap * 0.5f) + 0.5f;
+            dl->AddLine(ImVec2(rx, y + 2.0f * mu), ImVec2(rx, y + L.lineH - 1.0f * mu), ui::U(0x454545));
+        }
+        const float capW = k.cap.W(cells[c].cap) + L.capGap;
+        dl->AddText(k.cap.f, k.cap.px, ImVec2(x, capY), cells[c].capCol, cells[c].cap);
+        if (L.fig.digitW <= 0.0f) {
+            dl->AddText(k.fig.f, k.fig.px, ImVec2(x + capW, y), white, cells[c].val);
         } else {
             // Each digit centered in the common advance (see Figures above).
             float fx = x + capW;
             for (const char* t = cells[c].val; *t; ++t) {
-                const float adv = valF->GetCharAdvance((ImWchar)(unsigned char)*t);
+                const float adv = k.fig.Advance(*t);
                 const bool digit = isDigit(*t);
-                dl->AddText(valF, valF->FontSize, ImVec2(fx + (digit ? (fig.digitW - adv) * 0.5f : 0.0f), y), white, t, t + 1);
-                fx += digit ? fig.digitW : adv;
+                dl->AddText(k.fig.f, k.fig.px, ImVec2(fx + (digit ? (L.fig.digitW - adv) * 0.5f : 0.0f), y), white, t, t + 1);
+                fx += digit ? L.fig.digitW : adv;
             }
         }
         if (twoLine && cells[c].sub[0])
-            dl->AddText(subF, subF->FontSize, ImVec2(x + capW, row2Y), white, cells[c].sub);
-        x += cellW[c] + (c + 1 < ncell ? cellGap : 0.0f);
+            dl->AddText(k.sub.f, k.sub.px, ImVec2(x + capW, row2Y), white, cells[c].sub);
+        x += L.cellW[c];
     }
 }
 
@@ -1575,16 +1705,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         }
         for (int i = 0; i < count; ++i)
             g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB, overControls, g_ctrlAlpha);
+        // A sidebar too wide to dock lies over the plots. Choose a panel
+        // for the message or readout by how much of it is still visible.
+        const float visX = g_showControls ? full1.x - sidebarW : area1.x;
+        auto visibleRight = [&](int i) { return std::clamp(visX, r0[i].x, r1[i].x); };
+        auto visibleWidth = [&](int i) { return visibleRight(i) - r0[i].x; };
         if (g_emptyTitle) {
             // In the largest panel: its middle is clear of the dividers and of
-            // every panel's chip, wherever the layout puts them. Largest by
-            // what shows: a sidebar too wide to dock lies over the plots.
-            const float visX = g_showControls ? std::min(area1.x, full1.x - sidebarW) : area1.x;
-            auto right = [&](int i) { return std::max(r0[i].x, std::min(r1[i].x, visX)); };
-            auto size = [&](int i) { return (right(i) - r0[i].x) * (r1[i].y - r0[i].y); };
+            // every panel's chip, wherever the layout puts them.
+            auto size = [&](int i) { return visibleWidth(i) * (r1[i].y - r0[i].y); };
             int big = 0;
             for (int i = 1; i < count; ++i) if (size(i) > size(big) + 1.0f) big = i;
-            DrawEmptyState(ImGui::GetWindowDrawList(), r0[big], ImVec2(right(big), r1[big].y), g_emptyTitle, g_emptyHint);
+            DrawEmptyState(ImGui::GetWindowDrawList(), r0[big], ImVec2(visibleRight(big), r1[big].y), g_emptyTitle, g_emptyHint);
         }
 
         // Hairline dividers in the gaps between panels (no boxes: the plots
@@ -1617,13 +1749,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         int rp = 0;
         for (int i = 1; i < count; ++i) {
             if (r0[i].y >= r0[0].y + 1.0f) continue;  // only panels on the top edge
-            float dw = (r1[i].x - r0[i].x) - (r1[rp].x - r0[rp].x);
+            float dw = visibleWidth(i) - visibleWidth(rp);
             if (dw > 1.0f || (fabsf(dw) <= 1.0f && stretchy(i) && !stretchy(rp))) rp = i;
         }
-        ImVec2 readout0 = ImVec2(r0[rp].x, area0.y);
-        ImVec2 readout1 = ImVec2(r1[rp].x, area1.y);
-        DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid, readout0, readout1,
-                         area0, area1, toolbar, chips, count, rp);
+        const Margins rm = g_panels[rp].Scope() ? g_panels[rp].Scope()->GetMargins(g_set) : Margins{};
+        DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid,
+                         r0[rp], ImVec2(visibleRight(rp), r1[rp].y - rm.b * u),
+                         panelChipX(rp), (std::max(rm.r, 2.0f) + 6.0f) * u, toolbar, chips, count,
+                         g_panels[rp].Scope() ? g_panels[rp].Scope()->PlotHandles() : nullptr);
 
         // The whole floating-controls layer (toolbar + pickers) fades while
         // the cursor is outside the window (View > Floating controls).
