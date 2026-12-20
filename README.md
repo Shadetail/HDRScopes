@@ -46,10 +46,10 @@ that pixel lands (white = luminance, R/G/B circles), with a nit readout at the
 cursor. The top-center readout lists that pixel's L/R/G/B nits, or the scoped
 region's peaks when nothing is hovered: L is the luminance of the brightest
 pixel, while R, G and B are four independent per-channel maxima (the largest
-of the three is the MaxCLL-style figure other tools report). It can also show
+of the three is the MaxCLL-style figure other tools report). Next to them, AVG is
 the region's average luminance — the frame's overall light level, the mean
-luminance of every pixel in the region, in nits — via Settings > View >
-Readout > "Average luminance" (off by default).
+luminance of every pixel in the region, in nits (Settings > View > Readout >
+"Average luminance" turns it off).
 
 <p align="center">
   <img src="docs/img/quad.png" alt="4-up layout: waveform, CIE chromaticity, histogram, and vectorscope">

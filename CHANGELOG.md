@@ -34,6 +34,10 @@ so every release ships with a readable summary.
   few points along the slider, and at its low end did nothing at all. A
   saved strength carries over to the nearest step (on displays wider than
   3840 pixels that can filter slightly more than before).
+- The readout shows the region's average luminance (AVG) by default. It
+  was off unless you enabled it; a setting you saved in an earlier version
+  is kept, so after an update turn it on under Settings > View > Readout >
+  "Average luminance".
 - Tooltips get out of the way: pressing a mouse button hides them, and once
   you have clicked or dragged a control its tooltip stays away until the
   pointer has left that control and come back, so it no longer covers what
