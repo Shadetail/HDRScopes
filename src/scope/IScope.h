@@ -61,11 +61,10 @@ inline float ResolveFootprint(float targetPx, float panelPx) {
     return f < need ? f + 1.0f : f;
 }
 
-// Hovered-pixel marker: a thin colored ring over a dark rim, so it stays
-// readable on top of bright traces without hiding the data at its center.
+// Hovered-pixel marker: a thin colored ring and nothing else, so the traces
+// under and around it stay visible.
 inline void DrawProbeRing(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
-    dl->AddCircle(c, r, IM_COL32(0, 0, 0, 235), 0, 5.0f);
-    dl->AddCircle(c, r, col, 0, 2.0f);
+    dl->AddCircle(c, r, col, 0, 1.6f);
 }
 
 // Small label on a dark plate, for annotations that sit on top of plot data.
