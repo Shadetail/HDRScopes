@@ -24,16 +24,17 @@ so every release ships with a readable summary.
   of colored pixels change with this version; choose Rec.709 to get the old
   ones. Luminance, the CIE diagram and the vectorscope are the same as
   before, and the readout's 8-bit SDR row stays sRGB.
-- Waveform low-pass: a new "Apply to extents" switch under "Low-pass
-  filter". Turned off, the extents are taken before the low-pass, so a
-  single-column peak keeps its full height while the trace is smoothed
-  (the extents used to be smoothed with it). With source blur active as
-  well, each of the two extents switches now governs its own filter.
-  "Strength" is a stepped slider from 1 to 6, the number of columns
-  averaged on each side: the old percentage only changed the filter at a
-  few points along the slider, and at its low end did nothing at all. A
-  saved strength carries over to the nearest step (on displays wider than
-  3840 pixels that can filter slightly more than before).
+- Waveform low-pass, reworked. "Strength" is a stepped slider from 1 to 6,
+  the number of columns averaged on each side: the old percentage only
+  changed the filter at a few points along the slider, and at its low end
+  did nothing at all. A new "Apply to extents" switch decides whether the
+  extents are smoothed with the trace; off, they are taken before the
+  filter, so a single-column peak keeps its full height. With source blur
+  active as well, each of the two extents switches governs its own filter.
+  The filter stays off by default, and it now starts at its lightest:
+  strength 1, extents unfiltered. Settings saved by an earlier version keep
+  what they had: the nearest strength step (on displays wider than 3840
+  pixels that can filter slightly more than before) and smoothed extents.
 - The readout shows the region's average luminance (AVG) by default. It
   was off unless you enabled it; a setting you saved in an earlier version
   is kept, so after an update turn it on under Settings > View > Readout >

@@ -112,6 +112,13 @@ need that.
   Resolve's scopes show on a Rec.2020 timeline — and Rec.709 for an SDR one.
   Luminance, the CIE diagram and the vectorscope don't depend on it, and
   the readout's 8-bit SDR values are always sRGB.
+- **Low-pass filter** — some sources draw thin, evenly spaced horizontal
+  bands across the RGB waveform, video players especially, and most visibly
+  with Rec.2020 primaries. Settings > Scopes > "Low-pass filter" hides them
+  by averaging each column with its neighbors. It is off by default, because
+  it changes what the trace shows, and it starts at its lightest: strength 1,
+  with the extents left unfiltered ("Apply to extents" off) so a
+  single-column peak keeps its full height.
 - **Quality** — presets from Low to Per-pixel trade bin-grid and sample
   density for speed; optional bilinear source downsample suppresses
   nearest-sampling noise; optional FPS limiter.

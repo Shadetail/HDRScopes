@@ -265,7 +265,9 @@ void Settings::Load() {
     // (clamped before rounding: a damaged value must not overflow lround)
     else if (kv.has("lowPassAmount"))
         lowPassStrength = std::clamp((int)std::lround(std::clamp(kv.getf("lowPassAmount", 0.25f), 0.0f, 1.0f) * 6.0f), 1, 6);
-    lowPassExtents = kv.getb("lowPassExtents", lowPassExtents);
+    // A file from before the switch existed smoothed the extents with the trace:
+    // keep that, so an existing setup looks the same after an update.
+    lowPassExtents = kv.getb("lowPassExtents", kv.has("lowPass") ? true : lowPassExtents);
     int rc = kv.geti("refCount", -1);
     // (every saved line has at least one key of its own, so a count beyond the
     // number of keys is a damaged file, not millions of lines to create)
