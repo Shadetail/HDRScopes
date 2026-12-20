@@ -4,109 +4,98 @@ User-facing changes per release. When a `vX.Y.Z` tag is pushed, the release
 workflow copies the matching `## vX.Y.Z` section into the GitHub Release body,
 so every release ships with a readable summary.
 
-## Unreleased
+## v2.0.0 — 2026-12-20
 
-- New interface. The scopes fill the window; all settings live in a sidebar
-  that docks beside them (Source / Scopes / View / App). Each panel has a
-  chip for picking its scope and opening that scope's settings, and the
-  floating controls fade while the mouse is elsewhere. Right-click any
-  setting to reset it — a dot marks the ones you changed.
-- RGB primaries: R, G and B on the RGB waveform, the histogram and the
-  readout can be measured in Rec.709, P3-D65 or Rec.2020 (Settings >
-  Source > "RGB primaries"). The default, Auto, uses Rec.2020 when the
-  captured display is HDR (the signal an HDR10 display is sent, and what
-  DaVinci Resolve's scopes show on a Rec.2020 timeline) and Rec.709 when it
-  is SDR. Until now they were always Rec.709, where a color outside Rec.709
-  has a channel below zero that reads as 0: saturated colors read
-  differently than on such a timeline in Resolve (a green leaf: R 26, G 68,
-  B 0 nits instead of R 38, G 64, B 0.5), and those zeros collected along
-  the bottom of the waveform. So on an HDR display the R, G and B readings
-  of colored pixels change with this version; choose Rec.709 to get the old
-  ones. Luminance, the CIE diagram and the vectorscope are the same as
-  before, and the readout's 8-bit SDR row stays sRGB.
-- Waveform low-pass, reworked. "Strength" is a stepped slider from 1 to 6,
-  the number of columns averaged on each side: the old percentage only
-  changed the filter at a few points along the slider, and at its low end
-  did nothing at all. A new "Apply to extents" switch decides whether the
-  extents are smoothed with the trace; off, they are taken before the
-  filter, so a single-column peak keeps its full height. With source blur
-  active as well, each of the two extents switches governs its own filter.
-  The filter stays off by default, and it now starts at its lightest:
-  strength 1, extents unfiltered. Settings saved by an earlier version keep
-  what they had: the nearest strength step (on displays wider than 3840
-  pixels that can filter slightly more than before) and smoothed extents.
-- The readout shows the region's average luminance (AVG) by default. It
-  was off unless you enabled it; a setting you saved in an earlier version
-  is kept, so after an update turn it on under Settings > View > Readout >
-  "Average luminance".
-- Tooltips get out of the way: pressing a mouse button hides them, and once
-  you have clicked or dragged a control its tooltip stays away until the
-  pointer has left that control and come back, so it no longer covers what
-  the change does.
-- SDR monitors measure correctly now. Their 8-bit signal was read as if it
-  were linear light: mid-grey showed 40 nits instead of 17, and the 8-bit
-  readout showed 188 for code 128.
-- Rotated (portrait) monitors are supported: scopes, regions, the hover
-  probe and the region picker all follow the desktop's orientation.
-- Thin traces no longer drop out in small panels (quad layout, small
-  windows, AA off or 4×): a flat patch could vanish from the waveform or
-  histogram entirely. That includes the side-by-side and quad layouts, where
-  a plot could land between screen pixels and lose one-pixel traces even at
-  the default 2× AA, and wide panels at 4×.
-- Pure black shows in the waveform: the plot's last row and column, flush
-  against the window edge, were never drawn, so pixels at exactly 0 nits
-  had no trace in the single and side-by-side layouts.
-  That zero row is drawn dimmed: it also collects the negative values of
-  colors outside the RGB primaries in use, and under content that leaves
-  them it would otherwise be a solid line along the bottom of the plot.
-- "Zoom to SDR white" always shows the trace of plain white. At about four
-  in ten Windows SDR-brightness settings (200 nits among them) content at
-  exactly SDR white was missing from the waveform and histogram.
-- Graticule lines, reference lines, vectorscope targets and the histogram's
-  probe markers sit exactly on their values (they were drawn half a pixel
-  low and to the right of the trace).
-- Average luminance keeps its precision near black: it could read up to
-  0.00002 nits low, several percent on a near-black frame.
-- If the captured display is unplugged, or can no longer be captured, the
-  scopes go blank instead of freezing on its last image; the peak / average
-  readout can no longer get stuck on an old value while a game saturates
-  the GPU.
-- A Window or Rect region that isn't on the captured display (the window
-  was closed or minimized, the rectangle is on another monitor) no longer
-  falls back to scoping the whole monitor, which looked like a measurement
-  of the region. The scopes are blank and say why, as they do when the
-  display can't be captured.
-- The display you picked is remembered by its Windows display number
-  instead of its position in the graphics driver's list, which could change
-  when a monitor was added, unplugged or moved to another port. If that
-  display isn't connected when HDRScopes starts, nothing is scoped and the
-  scopes say so; it used to quietly scope another display instead. Scoping
-  starts by itself when the display is back.
-- The pixel / peak readout fits itself to narrow panels (quad layout, small
-  windows): it drops its row names, then the PEAK / PIXEL badge, then closes
-  up its columns, and finally uses smaller type, instead of covering the
-  waveform's nit labels and spilling into the next panel. It also keeps
-  clear of reference-line tags where it can.
-- "Per pixel" quality really reads every pixel of regions taller than 4320
-  px (a 5K monitor in portrait) in the histogram, vectorscope and CIE scope.
-- Vectorscope, Rec.709 (SDR) encoding: 75% bars now land on the 75% targets
+A completely redesigned interface, R, G and B measured in the display's own
+primaries, and a long list of measurement and capture fixes.
+
+### Highlights
+
+- A completely redesigned interface, rebuilt from the ground up. The scopes
+  now fill the whole window, and every setting lives in a tabbed sidebar
+  that docks beside them, replacing the old Controls window. Each panel has
+  a chip for picking its scope and opening that scope's settings, and the
+  floating controls fade away while the mouse is elsewhere. New controls,
+  icons and type throughout, with the interface's colors finally shown at
+  their correct gamma. Right-click any setting to reset it — a dot marks the
+  ones you changed.
+- R, G and B on the RGB waveform, the histogram and the readout are now
+  measured in the display's own primaries, so on an HDR display these
+  readings change. They used to be measured in scRGB, the linear format
+  Windows uses for the HDR desktop (it shares its primaries with sRGB /
+  Rec.709 and reaches wider colors with negative values). Those negative
+  values read as 0, so saturated colors read differently than in tools that
+  measure in Rec.2020, such as DaVinci Resolve on a Rec.2020 timeline. The
+  new "RGB primaries" setting (Settings > Source) offers Rec.709, P3-D65 and
+  Rec.2020; Auto, the default, uses Rec.2020 on an HDR display and Rec.709
+  on an SDR one. Choose Rec.709 for the old readings. Luminance, the CIE
+  diagram and the vectorscope are unchanged.
+- SDR monitors measure correctly. Their 8-bit signal was read as linear
+  light: mid-grey showed 40 nits instead of 17.
+
+### Also new
+
+- Rotated (portrait) monitors are supported.
+- Waveform low-pass: "Strength" is now a stepped slider, 1 to 6 columns
+  averaged on each side. A new "Apply to extents" switch, off by default,
+  leaves the extents unfiltered so a single-column peak keeps its full
+  height. The filter itself is still off by default.
+- Average luminance readout is now enabled by default for new users.
+- The readout shrinks to fit narrow panels instead of covering the
+  waveform's nit labels or spilling into the next panel.
+- Tooltips hide when you press a mouse button, and stay away until the
+  pointer leaves the control and comes back.
+- The window's position, size and maximized state are remembered, and
+  settings survive a Windows shutdown or sign-out.
+
+### Fixed: scopes and readings
+
+- Vectorscope, Rec.709 (SDR) encoding: 75% bars land on the 75% targets
   (they fell about 4% short), and 100% blue and cyan are no longer dropped
   at the plot edge.
-- "Supersample" extents really read every source pixel; low-pass and source
-  blur no longer pull in pixels from outside the scoped region; Window mode
-  no longer includes the strip around a window's invisible resize borders.
+- Average luminance no longer reads low near black (by several percent on a
+  near-black frame).
 - The 8-bit readout no longer shows "255+" for plain SDR white.
-- The window's position, size and maximized state are remembered (they
-  never were), and settings survive a Windows shutdown or sign-out.
-- Tapping Alt no longer freezes the scopes; the app idles while minimized
-  or locked instead of running flat out.
+- Thin traces no longer drop out in small panels (quad or side-by-side
+  layout, small windows): a flat patch could vanish from the waveform or
+  histogram.
+- Pure black shows in the waveform: the plot's last row and column were
+  never drawn, so pixels at exactly 0 nits had no trace. That row is drawn
+  dimmed, because it also collects colors outside the RGB primaries in use.
+- "Zoom to SDR white" always shows plain white. At about four in ten Windows
+  SDR-brightness settings (200 nits among them) content at exactly SDR white
+  was missing.
+- Graticule lines, reference lines, vectorscope targets and the histogram's
+  probe markers sit exactly on their values (they were half a pixel off).
+- "Per pixel" quality reads every pixel of regions taller than 4320 px.
+- "Supersample" extents read every source pixel; low-pass and source blur no
+  longer pull in pixels from outside the scoped region; Window mode no
+  longer includes the strip around a window's invisible resize borders.
+
+### Fixed: capture and regions
+
+- If the captured display is unplugged or can no longer be captured, the
+  scopes go blank and say why instead of freezing on its last image.
+- A Window or Rect region that isn't on the captured display (window closed
+  or minimized, rectangle on another monitor) no longer falls back to
+  scoping the whole monitor; the scopes go blank and say why.
+- The display you picked is remembered by its Windows display number, not
+  its position in the driver's list, which could change when monitors were
+  added or moved. If it isn't connected at startup, nothing is scoped until
+  it returns; another display used to be scoped instead.
 - Switching HDR on or off, or changing resolution, while the app runs is
-  picked up; a display that can't be captured says so instead of showing
-  the previous monitor's frozen image.
+  picked up.
+- The peak / average readout can no longer get stuck on an old value while a
+  game saturates the GPU.
 - Region picker: Alt+F4 cancels it (it used to leave a hidden, stuck
   process).
-- Running the exe without its `shaders` folder (straight out of the zip)
-  now explains what is wrong instead of showing empty scopes.
+
+### Fixed: app
+
+- Tapping Alt no longer freezes the scopes; the app idles while minimized or
+  locked.
+- Running the exe without its `shaders` folder explains what is wrong
+  instead of showing empty scopes.
 
 ## v1.0.7 — 2026-09-06
 
