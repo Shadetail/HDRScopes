@@ -18,7 +18,7 @@ struct GraphCB {
     UINT  graphCols, bins, channels, mode;
     float gain; UINT colorize, extentsPoints, chanMask;  // colorize: 0 off, 1 on, 2 heatmap
     float uvScaleX, uvScaleY, uvOffX, uvOffY;
-    float yAxisTop01; UINT extentCols; float extentsOpacity, p1;
+    float yAxisTop01; UINT extentCols; float extentsOpacity, heatStart;
     float footX, footY, rtW, rtH;
 };
 inline UINT DivUp(UINT a, UINT b) { return (a + b - 1) / b; }
@@ -233,7 +233,7 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
         cb->uvOffX = f.panX; cb->uvOffY = f.panY;
         cb->yAxisTop01 = (float)YAxisTop01(f, s); cb->extentCols = extCols_;
         cb->extentsOpacity = std::clamp(s.waveExtentsOpacity, 0.0f, 1.0f);
-        cb->p1 = 0;
+        cb->heatStart = std::clamp(s.waveHeatmapStart, 0.0f, 10000.0f);
         // Widen each cell enough for the panel-size draw to show it.
         cb->footX = ResolveFootprint((float)outW, f.graphP1.x - f.graphP0.x);
         cb->footY = ResolveFootprint((float)outH, f.graphP1.y - f.graphP0.y);
@@ -511,11 +511,31 @@ void WaveformScope::DrawControls(Settings& s) {
         static const char* kColorTips[] = {
             "Tint the trace with the source pixels' actual colors.",
             "Color the trace by its nit level, on the scale of the luminance heatmap "
-            "in Lilium's HDR analysis: white up to 100 nits, then cyan at 100, green "
-            "at 203, yellow at 400, red at 1,000, magenta at 4,000 and blue at "
-            "10,000. Only the highlights are in color." };
+            "in Lilium's HDR analysis: cyan at 100 nits, green at 203, yellow at 400, "
+            "red at 1,000, magenta at 4,000 and blue at 10,000. The trace stays white "
+            "up to the level under Color above, so only the highlights are in color." };
         ui::SegmentedRow("Colors", &s.waveLumaColors, kColors, 2, kColorTips);
         UiResetRow(s.waveLumaColors, UiDefaults().waveLumaColors);
+        if (s.waveLumaColors == 1) {
+            // A nit level, edited like a reference line's.
+            ui::BeginRow("Color above");
+            float start = s.waveHeatmapStart;
+            const char* fmt = (start == floorf(start)) ? "%.0f nits" : "%.2f nits";
+            // (typed text can be "nan", which std::clamp lets through)
+            if (ui::DragField("##heatStart", &start, ImGui::GetIO().KeyShift ? 0.02f : 0.5f, 0.0f, 10000.0f,
+                              "%.2f nits", ImGuiSliderFlags_Logarithmic, fmt) && std::isfinite(start))
+                s.waveHeatmapStart = std::clamp(start, 0.0f, 10000.0f);
+            ui::EndRow();
+            UiResetRow(s.waveHeatmapStart, UiDefaults().waveHeatmapStart);
+            UiTip("The trace is white up to this level and in color above it. Set it to "
+                  "what counts as SDR white for what you are measuring (80, 100, 203, a "
+                  "game's paper white), or to any level you want the highlights marked "
+                  "from. Color starts about 1% above the level, so a white that lands a "
+                  "touch over its nominal value stays white. The colors keep their nit "
+                  "levels: a higher start leaves the first ones out, and below 100 nits "
+                  "the cyan carries on. Drag (hold Shift for finer steps) or ctrl-click "
+                  "to type.");
+        }
         ui::EndSub();
     }
     ui::GainRow("Brightness", &s.gain, 0.001f, 0.5f);

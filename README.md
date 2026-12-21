@@ -114,9 +114,12 @@ need that.
   Colorize > "Colors" > "Heatmap" colors the trace by its nit level instead
   of by the source's colors, on the scale of the luminance heatmap in
   [Lilium's HDR analysis](https://github.com/EndlesslyFlowering/ReShade_HDR_shaders):
-  white up to 100 nits, then cyan at 100, green at 203, yellow at 400, red at
-  1,000, magenta at 4,000 and blue at 10,000 — so only the highlights are in
-  color.
+  cyan at 100 nits, green at 203, yellow at 400, red at 1,000, magenta at
+  4,000 and blue at 10,000. The trace stays white up to the level set under
+  "Color above", so only the highlights are in color: 100 nits by default,
+  and yours to set to whatever counts as SDR white for what you are measuring
+  (80, 203, a game's paper white). The colors keep their nit levels wherever
+  that level is.
 - **RGB primaries** — R, G and B (RGB waveform, histogram, readout) are
   measured in Rec.709, P3-D65 or Rec.2020 primaries: Settings > Source >
   "RGB primaries". Auto, the default, follows the captured display: Rec.2020

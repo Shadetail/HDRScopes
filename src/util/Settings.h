@@ -75,6 +75,7 @@ struct Settings {
     bool   waveColorize = true;
     int    waveLumaColors = 0;        // what colorize gives the luminance trace: 0 = the source
                                       // pixels' colors, 1 = a heatmap of its nit level
+    float  waveHeatmapStart = 100.0f; // nits the heatmap trace is white up to (in color above)
     bool   waveExtents = true;
     int    waveExtentsStyle = 1;      // 0 = colored points, 1 = thin white line
     bool   waveExtentsSupersample = false;

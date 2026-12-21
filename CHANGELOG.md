@@ -9,9 +9,11 @@ so every release ships with a readable summary.
 - Waveform: the luminance trace can be colored by its nit level instead of
   by the source's colors: Settings > Scopes > Colorize > "Colors" >
   "Heatmap" (Luminance mode). It uses the scale of the luminance heatmap in
-  Lilium's HDR analysis: white up to 100 nits, then cyan at 100, green at
-  203, yellow at 400, red at 1,000, magenta at 4,000 and blue at 10,000, so
-  only the highlights are in color.
+  Lilium's HDR analysis: cyan at 100 nits, green at 203, yellow at 400, red
+  at 1,000, magenta at 4,000 and blue at 10,000. The trace stays white up to
+  the level under "Color above", so only the highlights are in color: 100
+  nits by default, and adjustable to whatever counts as SDR white for what
+  you are measuring. The colors keep their nit levels wherever it is set.
 
 ## v2.0.1 — 2026-12-21
 
