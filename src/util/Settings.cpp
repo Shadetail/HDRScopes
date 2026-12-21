@@ -113,6 +113,7 @@ void Settings::Save() const {
     W(o, "showHoverProbe", showHoverProbe);
     W(o, "hoverCircleRadius", hoverCircleRadius);
     W(o, "showHoverReadout", showHoverReadout);
+    W(o, "readoutSource", readoutSource);
     W(o, "readoutBg", readoutBg);
     W(o, "showSdr8bit", showSdr8bit);
     W(o, "showAvgLuminance", showAvgLuminance);
@@ -236,6 +237,7 @@ void Settings::Load() {
     showHoverProbe = kv.getb("showHoverProbe", showHoverProbe);
     hoverCircleRadius = kv.getf("hoverCircleRadius", hoverCircleRadius);
     showHoverReadout = kv.getb("showHoverReadout", showHoverReadout);
+    readoutSource = kv.geti("readoutSource", readoutSource) == 1 ? 1 : 0;
     readoutBg = kv.getb("readoutBg", readoutBg);
     showSdr8bit = kv.getb("showSdr8bit", showSdr8bit);
     showAvgLuminance = kv.getb("showAvgLuminance", showAvgLuminance);

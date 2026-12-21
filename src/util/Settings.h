@@ -55,7 +55,9 @@ struct Settings {
     float  graticuleOpacity = 0.55f;
     bool   showHoverProbe = true;
     float  hoverCircleRadius = 24.0f; // probe marker size (px)
-    bool   showHoverReadout = true;   // L/R/G/B nits at top-center (peaks when not hovering)
+    bool   showHoverReadout = true;   // L/R/G/B nits at top-center
+    int    readoutSource = 0;         // what it shows: 0 = the hovered pixel (the region's peaks
+                                      // when nothing is hovered), 1 = the peaks, always
     bool   readoutBg = true;          // translucent black box behind the readout
     bool   showSdr8bit = true;        // also show 8-bit SDR values
     bool   showAvgLuminance = true;   // also show the region's mean luminance (nits)

@@ -624,11 +624,19 @@ static void SettingsViewTab() {
     ui::Section("Readout");
     ui::ToggleRow("Pixel / peak readout", &g_set.showHoverReadout);
     UiResetRow(g_set.showHoverReadout, UiDefaults().showHoverReadout);
-    UiTip("The numbers top-center: the hovered pixel's luminance and R/G/B in "
-          "nits, or the frame's peak values when nothing is hovered. R, G and B "
+    UiTip("The numbers top-center: luminance and R/G/B in nits, of the hovered "
+          "pixel or of the scoped region's peaks (see Show below). R, G and B "
           "are in the primaries set under Source > RGB primaries.");
     if (g_set.showHoverReadout) {
         ui::BeginSub();
+        static const char* kSource[] = { "Hovered pixel", "Peaks" };
+        static const char* kSourceTips[] = {
+            "The pixel under the mouse while it is over the scoped region, and the "
+            "region's peak values when it is not.",
+            "Always the scoped region's peak values, wherever the mouse is. Useful in a "
+            "full-screen game, where the hidden cursor still rests on a pixel of the screen." };
+        ui::SegmentedRow("Show", &g_set.readoutSource, kSource, 2, kSourceTips);
+        UiResetRow(g_set.readoutSource, UiDefaults().readoutSource);
         ui::ToggleRow("8-bit SDR values", &g_set.showSdr8bit);
         UiResetRow(g_set.showSdr8bit, UiDefaults().showSdr8bit);
         UiTip("Also show the readout values as 8-bit SDR code levels (0-255) relative "
@@ -933,7 +941,8 @@ static Face FaceOf(UiFont role, UiFont base, float ratio) {
 // hovered pixel when the cursor is over the target region; otherwise falls
 // back to the per-channel PEAKS of the region (four independent maxima — the
 // brightest pixel in luminance is not necessarily the brightest in any one
-// channel). A badge says which of the two it is. The optional average
+// channel). Settings::readoutSource can keep it on the peaks, whatever is
+// hovered. A badge says which of the two it is. The optional average
 // luminance is a region statistic, so it trails the channels in both modes.
 // The nit figures of R, G and B are in the chosen RGB primaries; the 8-bit
 // SDR row is sRGB code values, so it always comes from the Rec.709 channels.
@@ -953,7 +962,7 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
                              const ControlRect& toolbar, const ControlRect chips[], int count,
                              const std::vector<ControlRect>* handles) {
     if (!s.showHoverReadout) return;
-    const bool peaks = !probe.probeValid;
+    const bool peaks = !probe.probeValid || s.readoutSource == 1;
     if (peaks && !peaksValid) return;
 
     const float* rgb = peaks ? peak.rgb : probe.probeChannels;   // in the chosen primaries
@@ -1590,7 +1599,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         input.rgbPrimaries = RgbPrimaries(g_set.rgbPrimaries);
 
         // ---- Region peaks + average (for the readout) ----
-        // Peaks show when the cursor is off-region; the average is optional.
+        // Peaks show when the cursor is off-region, or always (readoutSource);
+        // the average is optional.
         // Reads the unblurred source, like the probe, so they reflect the true
         // signal.
         PeakMeter::Result peak;
@@ -1600,7 +1610,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
         // ---- Hover probe (source pixel under cursor) ----
         ScopeFrame probe;
-        if ((g_set.showHoverProbe || g_set.showHoverReadout) && !usingTest && srcSRV) {
+        const bool readoutProbes = g_set.showHoverReadout && g_set.readoutSource == 0;
+        if ((g_set.showHoverProbe || readoutProbes) && !usingTest && srcSRV) {
             POINT cur; GetCursorPos(&cur);
             if (PtInRect(&outRect, cur)) {
                 int tx = cur.x - outRect.left, ty = cur.y - outRect.top;
