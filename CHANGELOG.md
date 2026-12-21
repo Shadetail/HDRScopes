@@ -4,9 +4,9 @@ User-facing changes per release. When a `vX.Y.Z` tag is pushed, the release
 workflow copies the matching `## vX.Y.Z` section into the GitHub Release body,
 so every release ships with a readable summary.
 
-## Unreleased
+## v2.0.1 — 2026-12-21
 
-- The readout can stay on the peak values: Settings > View > Readout >
+- The readout can now stay on the peak values: Settings > View > Readout >
   "Show" > "Peaks". By default it shows the pixel under the mouse whenever
   the cursor is over the scoped region. In a full-screen game that is all
   the time, as the hidden cursor usually rests at the center of the screen:
