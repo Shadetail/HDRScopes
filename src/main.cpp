@@ -1611,12 +1611,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         // ---- Hover probe (source pixel under cursor) ----
         ScopeFrame probe;
         const bool readoutProbes = g_set.showHoverReadout && g_set.readoutSource == 0;
+        bool sampled = false;
         if ((g_set.showHoverProbe || readoutProbes) && !usingTest && srcSRV) {
             POINT cur; GetCursorPos(&cur);
             if (PtInRect(&outRect, cur)) {
                 int tx = cur.x - outRect.left, ty = cur.y - outRect.top;
                 if (tx >= cx && tx < cx + cw && ty >= cy && ty < cy + ch) {
                     float rgb[3];
+                    sampled = true;
                     if (g_probe.Read(srcSRV, srcW, srcH, tx, ty, rgb)) {
                         probe.probeValid = true;
                         probe.probeRGB[0] = rgb[0]; probe.probeRGB[1] = rgb[1]; probe.probeRGB[2] = rgb[2];
@@ -1626,6 +1628,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 }
             }
         }
+        // A frame without a sample (cursor off the region, nothing asking for
+        // the pixel) drops the one still in flight: it would show for a frame
+        // when sampling resumes, as the pixel the cursor is on by then.
+        if (!sampled) g_probe.Reset();
 
         // (its R, G and B as the waveform, the histogram and the readout show them)
         if (probe.probeValid) primaries::FromRec709(input.rgbPrimaries, probe.probeRGB, probe.probeChannels);
