@@ -73,6 +73,8 @@ struct Settings {
     int    waveMode = 1;              // 0 = Luminance, 1 = RGB
     bool   channelEnabled[3] = { true, true, true };
     bool   waveColorize = true;
+    int    waveLumaColors = 0;        // what colorize gives the luminance trace: 0 = the source
+                                      // pixels' colors, 1 = a heatmap of its nit level
     bool   waveExtents = true;
     int    waveExtentsStyle = 1;      // 0 = colored points, 1 = thin white line
     bool   waveExtentsSupersample = false;

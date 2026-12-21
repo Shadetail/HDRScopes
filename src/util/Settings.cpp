@@ -122,6 +122,7 @@ void Settings::Save() const {
     W(o, "waveMode", waveMode);
     for (int i = 0; i < 3; ++i) { char k[32]; snprintf(k, 32, "chan%d", i); W(o, k, channelEnabled[i]); }
     W(o, "waveColorize", waveColorize);
+    W(o, "waveLumaColors", waveLumaColors);
     W(o, "waveExtents", waveExtents);
     W(o, "waveExtentsStyle", waveExtentsStyle);
     W(o, "waveExtentsSupersample", waveExtentsSupersample);
@@ -254,6 +255,7 @@ void Settings::Load() {
     const bool  oldExtents  = kv.getb("extents", true);
     const float oldExtOp    = kv.getf("extentsOpacity", 1.0f);
     waveColorize = kv.getb("waveColorize", oldColorize);
+    waveLumaColors = kv.geti("waveLumaColors", waveLumaColors) == 1 ? 1 : 0;
     waveExtents = kv.getb("waveExtents", oldExtents);
     waveExtentsStyle = kv.geti("waveExtentsStyle", kv.geti("extentsStyle", waveExtentsStyle));
     waveExtentsSupersample = kv.getb("waveExtentsSupersample", kv.getb("extentsSupersample", waveExtentsSupersample));

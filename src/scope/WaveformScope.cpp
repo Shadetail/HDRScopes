@@ -16,7 +16,7 @@ struct WaveCB {
 };
 struct GraphCB {
     UINT  graphCols, bins, channels, mode;
-    float gain; UINT colorize, extentsPoints, chanMask;
+    float gain; UINT colorize, extentsPoints, chanMask;  // colorize: 0 off, 1 on, 2 heatmap
     float uvScaleX, uvScaleY, uvOffX, uvOffY;
     float yAxisTop01; UINT extentCols; float extentsOpacity, p1;
     float footX, footY, rtW, rtH;
@@ -225,7 +225,8 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
         cb->graphCols = graphCols_; cb->bins = bins_; cb->channels = channels_; cb->mode = curMode_;
         // Normalize brightness so a given gain looks the same across quality levels.
         cb->gain = s.gain * (2025.0f / perColSamples_);
-        cb->colorize = s.waveColorize ? 1u : 0u;
+        // (2 = the nit-level heatmap, which only the luminance trace has)
+        cb->colorize = !s.waveColorize ? 0u : (curMode_ == 0 && s.waveLumaColors == 1) ? 2u : 1u;
         cb->extentsPoints = (s.waveExtents && s.waveExtentsStyle == 0) ? 1u : 0u;
         cb->chanMask = (s.channelEnabled[0] ? 1u : 0u) | (s.channelEnabled[1] ? 2u : 0u) | (s.channelEnabled[2] ? 4u : 0u);
         cb->uvScaleX = 1.0f / f.zoom; cb->uvScaleY = 1.0f / f.zoom;
@@ -500,8 +501,23 @@ void WaveformScope::DrawControls(Settings& s) {
 
     ui::ToggleRow("Colorize", &s.waveColorize);
     UiResetRow(s.waveColorize, UiDefaults().waveColorize);
-    UiTip("Tint the trace with the source pixels' actual colors instead of drawing "
-          "it monochrome.");
+    UiTip(s.waveMode == 0
+          ? "Draw the trace in color instead of white: the source pixels' actual "
+            "colors, or a heatmap of its nit level (Colors, below)."
+          : "Draw each channel's trace in its own color instead of gray.");
+    if (s.waveMode == 0 && s.waveColorize) {
+        ui::BeginSub();
+        static const char* kColors[] = { "Source", "Heatmap" };
+        static const char* kColorTips[] = {
+            "Tint the trace with the source pixels' actual colors.",
+            "Color the trace by its nit level, on the scale of the luminance heatmap "
+            "in Lilium's HDR analysis: white up to 100 nits, then cyan at 100, green "
+            "at 203, yellow at 400, red at 1,000, magenta at 4,000 and blue at "
+            "10,000. Only the highlights are in color." };
+        ui::SegmentedRow("Colors", &s.waveLumaColors, kColors, 2, kColorTips);
+        UiResetRow(s.waveLumaColors, UiDefaults().waveLumaColors);
+        ui::EndSub();
+    }
     ui::GainRow("Brightness", &s.gain, 0.001f, 0.5f);
     UiResetRow(s.gain, UiDefaults().gain);
     UiTip("How much each pixel hit brightens the trace (log scale). Raise it for "

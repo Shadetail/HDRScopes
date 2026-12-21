@@ -4,6 +4,15 @@ User-facing changes per release. When a `vX.Y.Z` tag is pushed, the release
 workflow copies the matching `## vX.Y.Z` section into the GitHub Release body,
 so every release ships with a readable summary.
 
+## Unreleased
+
+- Waveform: the luminance trace can be colored by its nit level instead of
+  by the source's colors: Settings > Scopes > Colorize > "Colors" >
+  "Heatmap" (Luminance mode). It uses the scale of the luminance heatmap in
+  Lilium's HDR analysis: white up to 100 nits, then cyan at 100, green at
+  203, yellow at 400, red at 1,000, magenta at 4,000 and blue at 10,000, so
+  only the highlights are in color.
+
 ## v2.0.1 — 2026-12-21
 
 - The readout can now stay on the peak values: Settings > View > Readout >

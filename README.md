@@ -27,7 +27,8 @@ can put it on a scope — live, at ~110 FPS for a 4K capture.
 ## Scopes
 
 - **Waveform** — per-column PQ-nit histogram over a fixed 0–10,000 nit log
-  axis. Luminance or RGB mode, optional colorize, extents display (colored
+  axis. Luminance or RGB mode, optional colorize (the source's own colors,
+  or a nit-level heatmap of the luminance trace), extents display (colored
   points or a supersampled 1-px envelope line), draggable custom reference
   lines, and an SDR-white vertical-zoom mode that pins the axis top to the
   current Windows SDR-white level.
@@ -109,6 +110,13 @@ need that.
   toolbar's zoom button resets every panel.
 - **Reference lines** — add draggable horizontal nit markers on the waveform
   (log-scaled drag, `Shift` = finer).
+- **Heatmap** — in the waveform's Luminance mode, Settings > Scopes >
+  Colorize > "Colors" > "Heatmap" colors the trace by its nit level instead
+  of by the source's colors, on the scale of the luminance heatmap in
+  [Lilium's HDR analysis](https://github.com/EndlesslyFlowering/ReShade_HDR_shaders):
+  white up to 100 nits, then cyan at 100, green at 203, yellow at 400, red at
+  1,000, magenta at 4,000 and blue at 10,000 — so only the highlights are in
+  color.
 - **RGB primaries** — R, G and B (RGB waveform, histogram, readout) are
   measured in Rec.709, P3-D65 or Rec.2020 primaries: Settings > Source >
   "RGB primaries". Auto, the default, follows the captured display: Rec.2020
