@@ -8,8 +8,10 @@ so every release ships with a readable summary.
 
 - The readout can stay on the peak values: Settings > View > Readout >
   "Show" > "Peaks". By default it shows the pixel under the mouse whenever
-  the cursor is over the scoped region, which in a full-screen game is all
-  the time, as the hidden cursor still rests on a pixel.
+  the cursor is over the scoped region. In a full-screen game that is all
+  the time, as the hidden cursor usually rests at the center of the screen:
+  aim the crosshair at a highlight to read its nits, or switch to "Peaks"
+  to see the frame's peaks instead.
 
 ## v2.0.0 — 2026-12-20
 

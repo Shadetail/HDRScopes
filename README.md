@@ -46,12 +46,14 @@ that pixel lands (white = luminance, R/G/B circles), with a nit readout at the
 cursor. The top-center readout lists that pixel's L/R/G/B nits, or the scoped
 region's peaks when nothing is hovered: L is the luminance of the brightest
 pixel, while R, G and B are four independent per-channel maxima (the largest
-of the three is the MaxCLL-style figure other tools report). To keep the
-readout on the peaks wherever the mouse is (in a full-screen game the hidden
-cursor still rests on a pixel), set Settings > View > Readout > "Show" to
-"Peaks". Next to the channels, AVG is the region's average luminance — the
-frame's overall light level, the mean luminance of every pixel in the region,
-in nits (Settings > View > Readout > "Average luminance" turns it off).
+of the three is the MaxCLL-style figure other tools report). In a full-screen
+game the hidden cursor usually rests at the center of the screen, so the
+readout follows the crosshair: aim it at a highlight to read its nits. To keep
+the readout on the peaks instead, wherever the mouse is, set Settings > View >
+Readout > "Show" to "Peaks". Next to the channels, AVG is the region's average
+luminance — the frame's overall light level, the mean luminance of every pixel
+in the region, in nits (Settings > View > Readout > "Average luminance" turns
+it off).
 
 <p align="center">
   <img src="docs/img/quad.png" alt="4-up layout: waveform, CIE chromaticity, histogram, and vectorscope">
