@@ -12,8 +12,68 @@ static bool OutputIsHDR(IDXGIOutput* output) {
     return d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 }
 
+// The connectors in use, each with the device name of the display on it.
+// DXGI only knows the name, which stands for one of the card's image sources;
+// Windows decides which source feeds which connector, and can decide
+// differently after a restart. Displays that duplicate one another are several
+// connectors with one name. False when Windows can't say, as while the secure
+// desktop (a UAC prompt) is up.
+static bool ListConnectors(std::vector<CaptureSource::DisplayId>& list) {
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    UINT32 numPaths = 0, numModes = 0;
+    LONG r;
+    do {  // (the layout can grow between the two calls)
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &numPaths, &numModes) != ERROR_SUCCESS) return false;
+        paths.resize(numPaths);
+        modes.resize(numModes);
+        r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &numPaths, paths.data(), &numModes, modes.data(), nullptr);
+    } while (r == ERROR_INSUFFICIENT_BUFFER);
+    if (r != ERROR_SUCCESS) return false;
+    paths.resize(numPaths);
+
+    for (const auto& path : paths) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        DISPLAYCONFIG_ADAPTER_NAME card = {};
+        card.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+        card.header.size = sizeof(card);
+        card.header.adapterId = path.targetInfo.adapterId;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+            DisplayConfigGetDeviceInfo(&card.header) != ERROR_SUCCESS) continue;
+        list.push_back({ std::wstring(card.adapterDevicePath) + L":" + std::to_wstring(path.targetInfo.id),
+                         source.viewGdiDeviceName });
+    }
+    return true;
+}
+
+static const CaptureSource::DisplayId* FindConnector(const std::vector<CaptureSource::DisplayId>& list, const std::wstring& connector) {
+    for (const auto& c : list)
+        if (_wcsicmp(c.connector.c_str(), connector.c_str()) == 0) return &c;
+    return nullptr;
+}
+
+static std::wstring ConnectorOf(const std::vector<CaptureSource::DisplayId>& list, const std::wstring& deviceName) {
+    for (const auto& c : list)
+        if (c.name == deviceName) return c.connector;
+    return {};
+}
+
+std::wstring CaptureSource::CurrentName(const DisplayId& display) {
+    if (display.connector.empty()) return display.name;
+    std::vector<DisplayId> connectors;
+    ListConnectors(connectors);
+    const DisplayId* at = FindConnector(connectors, display.connector);
+    return at ? at->name : std::wstring();
+}
+
 std::vector<CaptureSource::OutputInfo> CaptureSource::EnumerateOutputs() {
     std::vector<OutputInfo> result;
+    std::vector<DisplayId> connectors;
+    ListConnectors(connectors);
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return result;
 
@@ -30,6 +90,7 @@ std::vector<CaptureSource::OutputInfo> CaptureSource::EnumerateOutputs() {
             if (desc.AttachedToDesktop) {
                 OutputInfo info;
                 info.name  = desc.DeviceName;
+                info.connector = ConnectorOf(connectors, info.name);
                 info.rect  = desc.DesktopCoordinates;
                 info.hdr   = OutputIsHDR(output.Get());
                 info.index = globalIndex;
@@ -58,10 +119,9 @@ void CaptureSource::ClearOutput() {
 
 // By deviceName when one is given, and then that display or none: a display
 // that is not attached is never replaced by another one. Without a name, the
-// display containing pt, or failing that the first one attached; its name
-// becomes the wanted one. Returns whether an output that can be duplicated is
-// selected. If the outputs can't be listed at all, the selection stays as it
-// was.
+// display containing pt, or failing that the first one attached. Returns
+// whether an output that can be duplicated is selected. If the outputs can't
+// be listed at all, the selection stays as it was.
 bool CaptureSource::SelectOutput(const wchar_t* deviceName, POINT pt) {
     ComPtr<IDXGIFactory1> factory;
     HR_RET(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
@@ -108,7 +168,6 @@ bool CaptureSource::SelectOutput(const wchar_t* deviceName, POINT pt) {
     outDesc_ = chosenDesc;
     desktopRect_ = chosenDesc.DesktopCoordinates;
     isHDR_ = OutputIsHDR(chosen.Get());
-    if (!deviceName) wantedName_ = chosenDesc.DeviceName;
 
     if (FAILED(chosen.As(&output5_))) {
         HDRLog("[CaptureSource] IDXGIOutput5 unavailable (need Windows 10 1803+).");
@@ -330,7 +389,7 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
         ULONGLONG now = GetTickCount64();
         if (now - lastDupAttemptMs_ < 500) return false;
         lastDupAttemptMs_ = now;
-        if (!RefreshOutput() || !CreateDuplicator()) return false;
+        if (!SelectWanted() || !CreateDuplicator()) return false;
     }
 
     DXGI_OUTDUPL_FRAME_INFO info = {};
@@ -367,13 +426,32 @@ bool CaptureSource::AcquireFrame(UINT timeoutMs) {
     return hasFrame_;
 }
 
-// Look the wanted display up again through a fresh factory. DXGI caches output
-// descriptions per factory, so after a display change the objects held here
-// still report the old HDR state and desktop rectangle. A display that is gone
+// Look the wanted display up, each time through a fresh factory: DXGI caches
+// output descriptions per factory, so after a display change the objects held
+// here still report the old HDR state and desktop rectangle. Its device name
+// is looked up each time as well, from the connector. A display that is gone
 // leaves nothing selected, and the next duplicator attempt looks again.
-bool CaptureSource::RefreshOutput() {
-    if (wantedName_.empty()) return SelectOutput(nullptr, requestedPoint_);
-    return SelectOutput(wantedName_.c_str(), POINT{});
+bool CaptureSource::SelectWanted() {
+    std::vector<DisplayId> connectors;
+    const bool listed = ListConnectors(connectors);
+    bool ok;
+    if (wanted_.empty()) {
+        ok = SelectOutput(nullptr, requestedPoint_);
+    } else if (wanted_.connector.empty()) {
+        ok = SelectOutput(wanted_.name.c_str(), POINT{});
+    } else {
+        if (!listed) return false;  // it can't be told where it is: the selection stays as it was
+        const DisplayId* at = FindConnector(connectors, wanted_.connector);
+        // (no display has an empty name: nothing gets selected)
+        ok = SelectOutput(at ? at->name.c_str() : L"", POINT{});
+    }
+    if (ok) {
+        // From here on it is this display, whatever Windows calls it next.
+        // (Not on a failure: output_ can be the previous selection then.)
+        wanted_.name = outDesc_.DeviceName;
+        if (wanted_.connector.empty()) wanted_.connector = ConnectorOf(connectors, wanted_.name);
+    }
+    return ok;
 }
 
 // A retarget drops the previous output's frame: if the new output can't be
@@ -382,22 +460,23 @@ bool CaptureSource::RefreshOutput() {
 bool CaptureSource::RetargetToPoint(POINT pickPoint) {
     ReleaseDuplicator();
     ClearOutput();
-    wantedName_.clear();
+    wanted_ = {};
     requestedPoint_ = pickPoint;
-    if (!SelectOutput(nullptr, pickPoint)) {
+    if (!SelectWanted()) {
         if (!output_) HDRLog("[CaptureSource] no attached desktop output found.");
         return false;
     }
     return CreateDuplicator();
 }
 
-bool CaptureSource::RetargetToName(const std::wstring& deviceName) {
-    if (deviceName.empty()) return RetargetToPoint(requestedPoint_);  // no name: the automatic choice
+bool CaptureSource::RetargetTo(const DisplayId& display) {
+    if (display.empty()) return RetargetToPoint(requestedPoint_);  // no display named: the automatic choice
     ReleaseDuplicator();
     ClearOutput();
-    wantedName_ = deviceName;
-    if (!SelectOutput(wantedName_.c_str(), POINT{})) {
-        if (!output_) HDRLog("[CaptureSource] %ls is not attached; waiting for it.", wantedName_.c_str());
+    wanted_ = display;
+    if (!SelectWanted()) {
+        if (!output_) HDRLog("[CaptureSource] %ls (last seen as %ls) is not attached; waiting for it.",
+                             wanted_.connector.c_str(), wanted_.name.c_str());
         return false;
     }
     return CreateDuplicator();

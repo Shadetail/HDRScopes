@@ -38,15 +38,28 @@ probe). `ScopeFactory` + `ScopePanel` host the 1/2/4-up layout.
   output can't be captured, the main loop passes the scopes no source and
   draws the reason where they would be (`g_emptyTitle` / `DrawEmptyState` in
   `main.cpp`).
-- The captured display is remembered by its Windows device name
-  (`\\.\DISPLAY2`; `outputName` in `settings.ini`, empty = automatic: the
-  first HDR display). `CaptureSource` holds that name as a request that
-  outlives the display: while it is not attached nothing is selected, and the
-  duplicator retry (every 500 ms) picks it up when it returns. `IsAttached()`
-  tells "not connected" from "attached but can't be duplicated" (`IsLive()`).
-  The name follows the port, not the monitor: swapping two cables swaps the
-  displays. A settings file from before (`outputIndex`, a position in DXGI's
-  output list) is converted once at start-up.
+- The captured display is remembered by the graphics card's connector it is on
+  (`CaptureSource::DisplayId`; `outputConnector` in `settings.ini`: the card's
+  device path and the DisplayConfig target id). Its Windows device name
+  (`\\.\DISPLAY2`) is not an identity: it numbers the card's image sources, and
+  Windows can pair sources and connectors differently after a restart or when
+  monitors come and go, so two monitors can trade names. DXGI knows displays
+  only by that name, so `CaptureSource` looks the current one up from the
+  connector each time it selects the output. The connector follows the port,
+  not the monitor: swapping two cables swaps the displays, and a monitor moved
+  to another port has to be picked again. (Also one that goes from DisplayPort
+  to HDMI on the same socket through an adapter: each kind of connection there
+  is a target of its own.) In return, a TV that reports another model code in
+  another HDMI mode is still the same display.
+- `CaptureSource` holds that display as a request that outlives it: while it is
+  not attached nothing is selected, and the duplicator retry (every 500 ms)
+  picks it up when it returns. `IsAttached()` tells "not connected" from
+  "attached but can't be duplicated" (`IsLive()`). With nothing saved the
+  choice is automatic: the first HDR display. `outputName` is saved as well,
+  as the last known name. It decides only for a file from before
+  `outputConnector`, and the capture then learns the connector. An even older
+  file (`outputIndex`, a position in DXGI's output list) is converted to a name
+  at start-up.
 - `util/Settings` persists everything (plus window placement) to a
   `settings.ini` next to the exe — local-first/portable — falling back to
   `%LOCALAPPDATA%\HDRScopes` when the exe's folder isn't writable; a pre-1.0.1

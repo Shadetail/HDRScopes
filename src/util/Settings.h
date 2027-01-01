@@ -30,8 +30,10 @@ struct Settings {
     std::string skipUpdateVersion;    // release tag the user chose not to be nagged about
 
     // ---- Capture / region ----
-    std::string outputName;           // captured display's Windows device name (\\.\DISPLAYn);
-                                      // empty = auto (first HDR)
+    std::string outputConnector;      // captured display: the graphics card's connector it is on
+                                      // (CaptureSource::DisplayId); both empty = auto (first HDR)
+    std::string outputName;           // its Windows device name (\\.\DISPLAYn) when last seen, which
+                                      // decides only for a file that predates outputConnector
     int    legacyOutputIndex = -1;    // read from a settings file that predates outputName, for
                                       // the start-up to turn into a name; never saved
     int    regionMode = 0;            // 0 full, 1 window, 2 rect

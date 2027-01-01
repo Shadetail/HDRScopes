@@ -22,15 +22,29 @@
 
 class CaptureSource {
 public:
+    // A display as something to remember.
+    struct DisplayId {
+        // The graphics card's connector it is on: the card's device path and
+        // the connector's number there. The same after a restart, and whatever
+        // the monitor says it is (a TV can report another model code in
+        // another HDMI mode).
+        std::wstring connector;
+        // Its Windows device name (\\.\DISPLAYn) when last seen. Windows deals
+        // these out again at a restart, and when monitors come and go, so the
+        // name only decides while the connector is unknown.
+        std::wstring name;
+        bool empty() const { return connector.empty() && name.empty(); }
+        bool operator==(const DisplayId&) const = default;
+    };
+
     // Selects nothing: follow with one of the two Retarget calls.
     void Init(ID3D11Device* device);
     // The automatic choice: the display containing pickPoint, or failing that
-    // the first one attached. Once found it is held by name like a chosen one.
+    // the first one attached. Once found it is held like a chosen one.
     bool RetargetToPoint(POINT pickPoint);
-    // The display with this Windows device name (\\.\DISPLAYn), and no other:
-    // while it is not attached nothing is captured, and AcquireFrame picks it
-    // up when it comes back.
-    bool RetargetToName(const std::wstring& deviceName);
+    // This display, and no other: while it is not attached nothing is
+    // captured, and AcquireFrame picks it up when it comes back.
+    bool RetargetTo(const DisplayId& display);
 
     // Poll once. Returns true if a usable texture is available (fresh or reused).
     // Never blocks longer than ~timeoutMs.
@@ -43,9 +57,10 @@ public:
     UINT Width()  const { return hasFrame_ ? width_ : 0; }
     UINT Height() const { return hasFrame_ ? height_ : 0; }
     RECT DesktopRect() const { return desktopRect_; }
-    // The display being captured or waited for, by device name. Empty only
-    // while the automatic choice has found no display at all.
-    const std::wstring& WantedName() const { return wantedName_; }
+    // The display being captured or waited for. Empty only while the automatic
+    // choice has found no display at all. Its name is the current one while it
+    // is attached.
+    const DisplayId& Wanted() const { return wanted_; }
     // That display is attached to the desktop, as of the last look (each
     // attempt to get a duplicator looks again). An attached display can still
     // refuse to be captured: see IsLive.
@@ -66,13 +81,20 @@ public:
     // The attached outputs, for the picker UI. index is the output's position
     // among all outputs of all adapters, unattached ones included: what
     // settings files used to store, and not stable across display changes.
-    struct OutputInfo { std::wstring name; RECT rect; bool hdr; int index; };
+    struct OutputInfo {
+        std::wstring name;
+        std::wstring connector;  // the first, if it is duplicated on several; empty if unknown
+        RECT rect; bool hdr; int index;
+    };
     static std::vector<OutputInfo> EnumerateOutputs();
+    // The Windows device name a remembered display goes by at the moment.
+    // Empty while nothing is attached to its connector.
+    static std::wstring CurrentName(const DisplayId& display);
 
 private:
     bool SelectOutput(const wchar_t* deviceName, POINT pt);
+    bool SelectWanted();
     void ClearOutput();
-    bool RefreshOutput();
     bool CreateDuplicator();
     void ReleaseDuplicator();
     bool EnsureTexture(UINT w, UINT h, DXGI_FORMAT fmt, bool renderTarget);
@@ -109,7 +131,7 @@ private:
     bool  frameHeld_ = false;
     UINT64 frameSerial_ = 0;
     UINT64 sourceSerial_ = 0;
-    std::wstring wantedName_;        // the display to capture; survives its absence
+    DisplayId wanted_;               // the display to capture; survives its absence
     POINT requestedPoint_ = {};      // automatic choice, until it has found a display
     ULONGLONG lastDupAttemptMs_ = 0;
 };
