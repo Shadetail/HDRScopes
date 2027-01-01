@@ -4,14 +4,14 @@ User-facing changes per release. When a `vX.Y.Z` tag is pushed, the release
 workflow copies the matching `## vX.Y.Z` section into the GitHub Release body,
 so every release ships with a readable summary.
 
-## Unreleased
+## v2.0.3 — 2027-01-01
 
-- Fixed: after a restart, HDRScopes could open on a different monitor than the
-  one you picked, or stay blank with "The selected rectangle is not on the
-  captured display". The monitor was remembered by its Windows display
-  number, and Windows can hand those numbers out differently each time it
-  starts. It is now remembered by the port it is plugged into. If HDRScopes
-  opens on the wrong monitor right after this update, pick yours once more.
+- Fixed: HDRScopes could open on a different monitor than the one you picked,
+  for example after a PC crash, or stay blank with "The selected rectangle is
+  not on the captured display". The monitor was remembered by its Windows
+  display number, and Windows sometimes changes those numbers. It is now
+  remembered by the port it is plugged into. If HDRScopes opens on the wrong
+  monitor right after this update, pick yours once more.
 
 ## v2.0.2 — 2026-12-22
 
